@@ -3837,3 +3837,45 @@
 .self-order-detail-media .self-order-product-token {
   aspect-ratio: 1;
 }
+
+/* Reserve the photo slot while the image and its fallback URLs are loading. */
+img[data-self-order-photo]:not([data-loaded="1"]):not([hidden]),
+.product-token.has-photo img[data-pos-lazy-image]:not([data-loaded="1"]):not([hidden]) {
+  position: absolute;
+  width: 1px !important;
+  height: 1px !important;
+  opacity: 0;
+  pointer-events: none;
+}
+
+img[data-self-order-photo][hidden],
+.product-token.has-photo img[data-pos-lazy-image][hidden],
+img[data-loaded="1"] + .product-photo-loading {
+  display: none !important;
+}
+
+.product-photo-loading {
+  position: relative;
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+}
+
+img:not([hidden]) + .product-photo-loading::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  box-sizing: border-box;
+  width: 14px;
+  height: 14px;
+  border: 2px solid #d7e0ec;
+  border-top-color: #64748b;
+  border-radius: 50%;
+  animation: self-order-spin .75s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  img:not([hidden]) + .product-photo-loading::before { animation: none; }
+}

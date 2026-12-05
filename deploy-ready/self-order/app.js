@@ -1715,7 +1715,7 @@ function posProductImageLoaded(image) {
   const key = image?.dataset?.mediaCacheKey || "";
   const src = image?.currentSrc || image?.src || "";
   if (key && src) posProductImageSrcCache.set(key, src);
-  if (image?.nextElementSibling) image.nextElementSibling.hidden = true;
+  if (image?.dataset) image.dataset.loaded = "1";
 }
 
 function selfOrderPromoImageMarkup(image, alt, fallbackImage = "", options = null) {
@@ -1736,8 +1736,7 @@ function productImageOrToken(product, className = "", size = 360) {
   const photo = mediaImageTag(productPhotoSource(product.imageName), `Foto ${product.name}`, className, size)
     .replace("<img ", '<img data-self-order-photo ');
   const initials = String(product.name || "PR").slice(0, 2).toUpperCase();
-  const token = `<span class="${escapeHtml(className)} self-order-product-token media-fallback-token" ${photo ? "hidden" : ""}>${escapeHtml(initials)}</span>`;
-  if (photo) return `${photo}${token}`;
+  if (photo) return `${photo}<span class="${escapeHtml(className)} self-order-product-token product-photo-loading" aria-hidden="true"></span>`;
   return `<span class="${escapeHtml(className)} self-order-product-token">${escapeHtml(initials)}</span>`;
 }
 
@@ -7780,7 +7779,7 @@ function replaceSelfOrderMarkup(target, markup) {
   template.innerHTML = markup;
   template.content.querySelectorAll("img[data-media-cache-key]").forEach(next => {
     const previous = images.get(identity(next))?.shift();
-    if (!previous) return;
+    if (!previous || previous.hidden) return;
     for (const attribute of Array.from(previous.attributes)) {
       if (attribute.name === "data-loaded" && previous.complete && previous.naturalWidth > 0) continue;
       if (!next.hasAttribute(attribute.name)) previous.removeAttribute(attribute.name);
@@ -11783,7 +11782,7 @@ function posProductImageTag(product, visible = true) {
     : `data-src="${escapeHtml(candidates[0])}"`;
   return `
     <img class="product-thumb" data-pos-lazy-image ${sourceAttr} data-media-cache-key="${escapeHtml(cacheKey)}" data-media-index="0" onload="posProductImageLoaded(this)" onerror="${mediaImageFallbackScript(source, POS_PRODUCT_IMAGE_SIZE)}" alt="${alt}" loading="lazy" decoding="async" referrerpolicy="no-referrer" />
-    <span class="media-fallback-token" hidden>${initials}</span>
+    <span class="product-photo-loading" aria-hidden="true"></span>
   `;
 }
 
