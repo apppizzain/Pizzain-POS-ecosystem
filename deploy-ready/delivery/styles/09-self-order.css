@@ -3688,62 +3688,44 @@
 .self-order-upsell-card.payment .self-order-upsell-icon svg { width: 30px; height: 30px; }
 .self-order-upsell-card.payment .self-order-upsell-head h4 { font-size: clamp(14px,4.2vw,17px); line-height: 1.35; white-space: nowrap; }
 
-.self-order-crust-dialog {
-  box-sizing: border-box;
-  width: min(352px, calc(100% - 32px));
-  max-height: calc(100dvh - 32px);
-  overflow: auto;
-  overscroll-behavior: contain;
-  padding: 17px;
-  border: 0;
-  outline: none;
-  border-radius: 19px;
-  background: linear-gradient(155deg, #fff8f7, #fff 42%);
-  color: #321c23;
-  box-shadow: 0 22px 64px rgb(50 13 24 / .28);
-}
-
-.self-order-crust-dialog::backdrop {
-  background: rgb(36 17 23 / .56);
-}
-
-.self-order-crust-header {
-  margin: -17px -17px 13px;
-  padding: 15px 17px 14px;
-  border-radius: 19px 19px 0 0;
-  background: #7b233a;
-  color: #fff;
-}
-
-.self-order-crust-dialog h3 {
-  margin: 0;
-  font-size: 19px;
-  font-weight: 750;
-  letter-spacing: -.025em;
-}
-
-.self-order-crust-dialog p {
-  margin: 4px 0 0;
-  color: #f9e5e9;
-  font-size: 12px;
-  line-height: 1.45;
-}
-
-.self-order-crust-dialog fieldset {
-  display: grid;
-  gap: 6px;
-  min-width: 0;
+.self-order-crust-options {
+  min-inline-size: 0;
   margin: 0;
   padding: 0;
   border: 0;
+  border-radius: 12px;
+  scroll-margin-block: 16px;
 }
 
-.self-order-crust-dialog label {
+.self-order-crust-options[data-invalid] {
+  outline: 2px solid #a90e2b;
+  outline-offset: 4px;
+}
+
+.self-order-crust-options legend {
+  padding: 0;
+  font-size: 14px;
+  font-weight: 800;
+}
+
+.self-order-crust-hint,
+.self-order-crust-error {
+  margin: 0 0 4px;
+  font-size: 12px;
+}
+
+.self-order-crust-error {
+  margin: 4px 0 0;
+  color: #a90e2b;
+  font-weight: 700;
+}
+
+.self-order-crust-option {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto auto;
   align-items: center;
   gap: 9px;
-  min-height: 42px;
+  min-height: 44px;
   padding: 6px 10px;
   border: 1px solid #ecdfe1;
   border-radius: 10px;
@@ -3752,66 +3734,32 @@
   cursor: pointer;
 }
 
-.self-order-crust-dialog input {
-  appearance: none;
-  display: grid;
-  place-items: center;
-  width: 17px;
-  height: 17px;
+.self-order-crust-option input {
+  width: 18px;
+  height: 18px;
   margin: 0;
-  border: 1px solid #a98891;
-  border-radius: 4px;
-  background: #fff;
+  accent-color: #a90e2b;
 }
 
-.self-order-crust-dialog input:checked {
-  border-color: #8b2841;
-  background: #8b2841;
-}
-
-.self-order-crust-dialog input:checked::after {
-  content: "";
-  width: 4px;
-  height: 8px;
-  border: solid #fff;
-  border-width: 0 2px 2px 0;
-  transform: translateY(-1px) rotate(45deg);
-}
-
-.self-order-crust-dialog label > span {
+.self-order-crust-option > span {
   font-weight: 650;
 }
 
-.self-order-crust-dialog label:has(input:checked) {
+.self-order-crust-option:has(input:checked) {
   border-color: #ab5064;
   background: #faeef0;
 }
 
-.self-order-crust-dialog label:has(input:focus-visible) {
+.self-order-crust-option:has(input:focus-visible) {
   outline: 2px solid #8b2841;
   outline-offset: 2px;
 }
 
-.self-order-crust-dialog label strong {
+.self-order-crust-option strong {
   color: #79283e;
   font-size: 12px;
   font-weight: 650;
   white-space: nowrap;
-}
-
-.self-order-crust-actions {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  gap: 8px;
-  margin-top: 12px;
-}
-
-.self-order-crust-dialog .self-order-crust-actions button {
-  min-height: 42px;
-  padding: 0 13px;
-  border-radius: 10px;
-  font-size: 13px;
-  box-shadow: none;
 }
 
 .self-order-detail-panel > .self-order-product-description {
