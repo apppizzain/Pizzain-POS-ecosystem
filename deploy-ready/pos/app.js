@@ -2963,6 +2963,7 @@ function isBlockingInteractionActive() {
   return Boolean(
     isUserEditingInteractiveElement()
     || drawer?.classList?.contains("open")
+    || document.getElementById("selfOrderCrustDialog")?.open
     || activeModalState
     || appConfirmHandlers.confirm
     || appConfirmHandlers.cancel
@@ -10495,7 +10496,6 @@ function selfOrderOpenProduct(productId) {
   if (!product) return toast("Produk tidak tersedia.");
   rememberSelfOrderMenuScroll(productId);
   sessionStorage.setItem("self_order_product_id", productId);
-  sessionStorage.removeItem("self_order_crust");
   sessionStorage.setItem("self_order_step", "detail");
   sessionStorage.setItem("self_order_detail_qty", String(selfOrderConfiguredCrusts(product).length ? 1 : selfOrderCartProductQty(product) || 1));
   sessionStorage.removeItem("self_order_item_note");
@@ -10545,44 +10545,27 @@ function selfOrderConfiguredCrusts(product) {
     && addonSelectionType(addon) === "crust");
 }
 
-function renderSelfOrderCrustOptions(crusts) {
-  const selected = sessionStorage.getItem("self_order_crust");
-  const options = [{ id: "", label: "Pinggiran standar", price: "Tanpa biaya" },
-    ...crusts.filter(addon => !addon.soldOut).map(addon => ({
-      id: addon.id, label: selfOrderAddonDisplayName(addon), price: "+ " + money(addon.price)
-    }))];
+function renderSelfOrderCrustDialog(product, crusts) {
   return `
-    <fieldset class="self-order-option-group self-order-crust-options" data-self-order-crust onchange="selfOrderSelectCrust(event.target)">
-      <legend>Pinggiran (Crust)</legend>
-      <p class="self-order-crust-hint">Wajib pilih satu</p>
-      ${options.map(option => `
-        <label class="self-order-crust-option">
-          <span>${escapeHtml(option.label)}</span>
-          <strong>${escapeHtml(option.price)}</strong>
-          <input type="radio" name="crust" value="${escapeHtml(option.id)}" required aria-describedby="selfOrderCrustError" ${selected === option.id ? "checked" : ""} />
-        </label>
-      `).join("")}
-      <p id="selfOrderCrustError" class="self-order-crust-error" role="alert" hidden></p>
-    </fieldset>`;
-}
-
-function selfOrderSelectCrust(input) {
-  if (input.name !== "crust") return;
-  sessionStorage.setItem("self_order_crust", input.value);
-  const group = input.closest("[data-self-order-crust]");
-  group.removeAttribute("data-invalid");
-  group.querySelector(".self-order-crust-error").hidden = true;
-  group.querySelectorAll("input[name=crust]").forEach(option => option.removeAttribute("aria-invalid"));
-}
-
-function selfOrderShowCrustError(group, message) {
-  const error = group.querySelector(".self-order-crust-error");
-  error.hidden = false;
-  error.textContent = message;
-  group.setAttribute("data-invalid", "");
-  group.querySelectorAll("input[name=crust]").forEach(option => option.setAttribute("aria-invalid", "true"));
-  group.querySelector("input[name=crust]").focus({ preventScroll: true });
-  group.scrollIntoView({ block: "center", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
+    <dialog id="selfOrderCrustDialog" class="self-order-crust-dialog" aria-labelledby="selfOrderCrustTitle">
+      <form onsubmit="event.preventDefault(); selfOrderAddProduct('${escapeHtml(product.id)}', this)">
+        <header class="self-order-crust-header">
+          <h3 id="selfOrderCrustTitle">Pilih pinggiran pizza (Crust)</h3>
+          <p>Pilih satu untuk melanjutkan.</p>
+        </header>
+        <fieldset onchange="this.form.querySelector('button[type=submit]').disabled = false">
+          <legend class="sr-only">Pilihan pinggiran</legend>
+          <label><input type="radio" name="crust" value="" required /> <span>Pinggiran standar</span><strong>Tanpa biaya</strong></label>
+          ${crusts.filter(addon => !addon.soldOut).map(addon => `
+            <label><input type="radio" name="crust" value="${escapeHtml(addon.id)}" required /> <span>${escapeHtml(selfOrderAddonDisplayName(addon))}</span><strong>+ ${money(addon.price)}</strong></label>
+          `).join("")}
+        </fieldset>
+        <div class="self-order-crust-actions">
+          <button class="self-order-secondary" type="button" onclick="this.closest('dialog').close()">Batal</button>
+          <button class="self-order-primary" type="submit" disabled>Tambahkan</button>
+        </div>
+      </form>
+    </dialog>`;
 }
 
 function selfOrderVariantKey(product, option) {
@@ -10844,26 +10827,35 @@ async function selfOrderUpsertDetailCartItem(product, detailState) {
   return true;
 }
 
-async function selfOrderAddProduct(productId, form) {
+async function selfOrderAddProduct(productId, crustForm = null) {
   const product = selfOrderProduct(productId);
   if (!product || product.soldOut) return toast("Produk sedang tidak tersedia.");
   const detailState = selfOrderDetailCartState(product);
   const { selections, missingRequired } = detailState;
+  if (missingRequired) return toast("Pilih varian terlebih dahulu.");
   const crusts = selfOrderConfiguredCrusts(product);
   if (crusts.length && selfOrderDetailQty() > 0) {
-    const group = form?.querySelector("[data-self-order-crust]");
-    if (!group) return;
-    const choice = group.querySelector('input[name="crust"]:checked');
-    if (!choice) return selfOrderShowCrustError(group, "Pilih satu pinggiran untuk melanjutkan.");
+    const dialog = document.getElementById("selfOrderCrustDialog");
+    if (!crustForm) {
+      if (dialog && !dialog.open) {
+        dialog.querySelector("form").reset();
+        dialog.querySelector('button[type="submit"]').disabled = true;
+        dialog.showModal();
+      }
+      return;
+    }
+    if (!dialog?.open || crustForm.closest("dialog") !== dialog) return;
+    const choice = crustForm.querySelector('input[name="crust"]:checked');
+    if (!choice) return;
     const crust = choice.value ? crusts.find(addon => addon.id === choice.value && !addon.soldOut) : null;
-    if (choice.value && !crust) return selfOrderShowCrustError(group, "Pinggiran ini sedang tidak tersedia. Pilih yang lain.");
+    dialog.close();
+    if (choice.value && !crust) return toast("Pinggiran ini sedang tidak tersedia. Pilih yang lain.");
     if (crust) {
       detailState.addons.push({ id: crust.id, name: crust.name, price: Number(crust.price || 0), cost: Number(crust.cost || 0), qty: 1 });
     }
     detailState.line = selfOrderCart.find(item => selfOrderDetailCartLineMatches(item, product, selections, detailState.addons, detailState.note));
     detailState.qty = selfOrderDetailQty() + (Number(detailState.line?.qty) || 0);
   }
-  if (missingRequired) return toast("Pilih varian terlebih dahulu.");
   const submitButton = document.querySelector("[data-self-order-add-btn]");
   if (submitButton?.disabled) return;
   if (submitButton) submitButton.disabled = true;
@@ -11443,15 +11435,14 @@ function renderSelfOrderDetail() {
       <button class="self-order-back" type="button" onclick="selfOrderShowMenu()">${navIcon("back")} Kembali</button>
       <section class="self-order-detail">
         <div class="self-order-detail-media">${productImageOrToken(product, "self-order-detail-img", 420)}</div>
-        <form class="self-order-detail-panel" novalidate onsubmit="event.preventDefault(); selfOrderAddProduct('${product.id}', this)">
+        <form class="self-order-detail-panel" novalidate onsubmit="event.preventDefault(); selfOrderAddProduct('${product.id}')">
           <h3>${escapeHtml(product.name)}</h3>
           ${String(product.description || "").trim() ? `<p class="self-order-product-description">${escapeHtml(product.description)}</p>` : ""}
           <strong>${productDisplayPrice(product)}</strong>
           ${variantGroups.length ? renderSelfOrderVariantGroups(product, variantGroups) : ""}
-          ${crusts.length ? renderSelfOrderCrustOptions(crusts) : ""}
           ${addons.length ? `
             <div class="self-order-option-group">
-              <h4>Extra</h4>
+              <h4>Tambahan</h4>
               ${addons.map(addon => renderSelfOrderAddonControl(product, addon)).join("")}
             </div>
           ` : ""}
@@ -11472,6 +11463,7 @@ function renderSelfOrderDetail() {
           </div>
         </form>
       </section>
+      ${crusts.length ? renderSelfOrderCrustDialog(product, crusts) : ""}
     </main>
   `;
 }
