@@ -2240,13 +2240,13 @@
     return (Number(item?.price || 0) * Number(item?.qty || 0)) + addonsTotal;
   }
 
-  function homeOrderSummaryCard(order) {
+  function homeOrderSummaryCard(order, { showService = true } = {}) {
     const kind = homeOrderKind(order);
     const items = order?.items || order?.cart || [];
     return `
       <div class="self-order-success-detail customer-home-order-summary">
         <span><b>Nomor pesanan</b><strong>${homeEscape(order?.number || "-")}</strong></span>
-        <span><b>Layanan</b><strong>${kind === "DELIVERY" ? "Delivery" : "Ambil Sendiri"}</strong></span>
+        ${showService ? `<span><b>Layanan</b><strong>${kind === "DELIVERY" ? "Delivery" : "Ambil Sendiri"}</strong></span>` : ""}
         <span class="customer-home-order-summary-total">
           <b>Total Pembayaran</b><strong>${homeMoney(homeOrderTotal(order))}</strong>
         </span>
@@ -2289,7 +2289,7 @@
             <path d="m66 67 4 4 8-9" stroke="#5b8044" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
           </svg></span>
           <div class="customer-home-driver-identity">
-            <small class="customer-home-driver-found">Driver yang mengantar pesananmu</small>
+            <small class="customer-home-driver-found">Driver pengantar pesanan</small>
             <strong>${homeEscape(driverName)}</strong>
             ${metadata ? `<small class="customer-home-driver-meta">${homeEscape(metadata)}</small>` : ""}
           </div>
@@ -2346,11 +2346,13 @@
           </div>
         </div>
         <section class="customer-home-driver-search-panel ${expired ? "is-expired" : ""}" style="--driver-search-progress: ${progress}%;">
+          <header class="customer-home-driver-search-header">
           <h2>${failed ? "Pesanan gagal menemukan driver" : expired ? "Driver belum tersedia" : "Mencari driver terdekat…"}</h2>
           <p${failed ? ' class="customer-home-driver-search-failed-note"' : ""}>${failed ? "Maaf, driver sedang offline, coba beberapa saat lagi ya" : expired ? "Kamu bisa mencoba mencari driver sekali lagi." : "Menghubungi driver di sekitar titik jemput."}</p>
           ${expired ? "" : `<div class="customer-home-driver-search-progress"><span></span></div><div class="customer-home-driver-search-time"><span>Sisa waktu pencarian</span><strong>${homeDriverSearchTimeLabel(remainingMs)}</strong></div>`}
           ${expired && !failed ? '<button class="self-order-primary" type="button" onclick="CustomerOrder.retryDriverSearch()">Coba Cari Driver Lagi</button>' : ""}
-          ${homeOrderSummaryCard(order)}
+          </header>
+          ${homeOrderSummaryCard(order, { showService: false })}
         </section>
         ${homeRenderSupportContact({ mapSources: true })}
       </main>
@@ -2652,8 +2654,21 @@
     history.replaceState({ ...(history.state || {}), selfOrderStep: step }, "", location.href);
   }
 
+  function homeFitLocationViewport() {
+    const viewport = window.visualViewport;
+    const locationStep = document.querySelector(".customer-home-location-step, .customer-home-driver-search-page");
+    if (!locationStep) return;
+    const app = locationStep.closest(".self-order-app");
+    if (viewport?.scale === 1 && viewport.height > 0) {
+      app?.style.setProperty("--delivery-visible-height", Math.floor(viewport.height) + "px");
+    }
+    homeMapLibreMap?.resize();
+    homeDriverSearchMap?.resize();
+  }
+
   function homeInstall() {
     homePrimeMode();
+    window.visualViewport?.addEventListener("resize", homeFitLocationViewport);
 
     const baseRender = render;
     render = function () {
@@ -2682,6 +2697,7 @@
         homeDriverSearchMap = null;
       }
       homeShowDriverSearchMap(nextDriverMap);
+      if (nextDriverMap) homeFitLocationViewport();
       const nextLocationMap = document.getElementById("customerHomeMapLibreMap");
       if (locationMap && nextLocationMap && nextLocationMap !== locationMap) {
         nextLocationMap.replaceWith(locationMap);
@@ -2695,7 +2711,10 @@
         homeMapLibreMarker = null;
       }
       if (homeIsMode()) {
-        if (nextLocationMap) homeRefreshLocationPinState();
+        if (nextLocationMap) {
+          homeFitLocationViewport();
+          homeRefreshLocationPinState();
+        }
         homeScheduleDriverSearchTick();
         window.setTimeout(() => {
           homeMaybeAutoPinCurrentLocation();
