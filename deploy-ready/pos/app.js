@@ -12792,11 +12792,20 @@ function ordersCorrectionLineHtml(record = {}) {
   `;
 }
 
+function orderCorrectionCartAddons(addons = []) {
+  return (addons || []).map(addon => {
+    const catalogAddon = (addon.id && state.addons.find(entry => entry.id === addon.id || entry.supabaseId === addon.id))
+      || state.addons.find(entry => entry.name === addon.name);
+    return { ...addon, id: catalogAddon?.id || addon.id };
+  });
+}
+
 function correctionCartItemFromOrder(item = {}) {
   const clean = unlockCartItemForOrder({ ...item });
   const sourceKey = cartItemKey(item);
   return {
     ...clean,
+    addons: orderCorrectionCartAddons(item.addons),
     correctionSourceKey: sourceKey,
     correctionOriginalQty: Math.max(0, Number(item.qty || 0) || 0),
     correctionOriginalBatch: orderItemBatch(item),
@@ -12884,9 +12893,24 @@ function orderCorrectionRemovedStockItem(beforeItem, removedQty, beforeQty) {
   };
 }
 
+function orderCorrectionAddedAddons(addons, previousAddons) {
+  const remainingById = new Map();
+  for (const addon of previousAddons) {
+    const id = addon.id || addon.name;
+    remainingById.set(id, (remainingById.get(id) || 0) + Number(addon.qty || 0));
+  }
+  return addons.map(addon => {
+    const id = addon.id || addon.name;
+    const remaining = remainingById.get(id) || 0;
+    const qty = Number(addon.qty || 0);
+    remainingById.set(id, Math.max(0, remaining - qty));
+    return { ...addon, qty: qty - remaining };
+  }).filter(addon => addon.qty > 0);
+}
+
 function buildOrderCorrectionDiff(order, nextItems, reason, note) {
   const now = new Date().toISOString();
-  const beforeItems = order.items || [];
+  const beforeItems = (order.items || []).map(item => ({ ...item, addons: orderCorrectionCartAddons(item.addons) }));
   const nextBySource = new Map();
   (nextItems || []).forEach(item => {
     const key = String(item.correctionSourceKey || cartItemKey(item));
@@ -12895,20 +12919,45 @@ function buildOrderCorrectionDiff(order, nextItems, reason, note) {
   const activeOldItems = [];
   const correctionRecords = [];
   const restoredStockItems = [];
+  const replacementItems = new Map();
+  const replacementStockItems = [];
   beforeItems.forEach((beforeItem, beforeIndex) => {
     const key = cartItemKey(beforeItem);
     const nextItem = nextBySource.get(key);
     const beforeQty = Math.max(0, Number(beforeItem.qty || 0) || 0);
     const nextQty = Math.max(0, Number(nextItem?.qty || 0) || 0);
-    const keptQty = Math.min(beforeQty, nextQty);
+    const beforeAddons = beforeItem.addons;
+    const nextAddons = orderCorrectionCartAddons(nextItem?.addons);
+    const addedAddons = nextQty > 0 ? orderCorrectionAddedAddons(nextAddons, beforeAddons) : [];
+    const removedAddons = nextQty > 0 ? orderCorrectionAddedAddons(beforeAddons, nextAddons) : [];
+    const replacesLine = addedAddons.length > 0 || removedAddons.length > 0;
+    const afterQty = replacesLine ? 0 : nextQty;
+    const keptQty = Math.min(beforeQty, afterQty);
+    if (replacesLine) {
+      const lineId = uid();
+      const replacement = stripOrderCorrectionCartMetadata({
+        ...nextItem,
+        lineId,
+        addons: nextAddons,
+        variantData: { ...(nextItem.variantData || {}), clientLineId: lineId }
+      });
+      replacementItems.set(nextItem, replacement);
+      // Only apply the stock difference when the kitchen gets a replacement line.
+      if (nextQty > beforeQty || addedAddons.length) {
+        replacementStockItems.push({ ...replacement, qty: Math.max(0, nextQty - beforeQty), addons: addedAddons });
+      }
+      if (beforeQty > nextQty || removedAddons.length) {
+        restoredStockItems.push({ ...beforeItem, qty: Math.max(0, beforeQty - nextQty), addons: removedAddons });
+      }
+    }
     if (keptQty > 0) {
       const keptItem = stripOrderCorrectionCartMetadata({ ...beforeItem, qty: keptQty });
       keptItem.correctionOriginalIndex = Number(beforeItem.correctionOriginalIndex ?? beforeIndex);
       keptItem.discount = itemDiscountAmount(keptItem);
       activeOldItems.push(keptItem);
     }
-    if (nextQty < beforeQty) {
-      const removedQty = beforeQty - nextQty;
+    if (afterQty < beforeQty) {
+      const removedQty = beforeQty - afterQty;
       correctionRecords.push({
         id: uid(),
         at: now,
@@ -12917,16 +12966,20 @@ function buildOrderCorrectionDiff(order, nextItems, reason, note) {
         batch: orderItemBatch(beforeItem),
         originalIndex: Number(beforeItem.correctionOriginalIndex ?? beforeIndex),
         beforeQty,
-        afterQty: nextQty,
+        afterQty,
         removedQty,
         beforeItem: stripOrderCorrectionCartMetadata({ ...beforeItem })
       });
-      restoredStockItems.push(orderCorrectionRemovedStockItem(beforeItem, removedQty, beforeQty));
+      if (!replacesLine) restoredStockItems.push(orderCorrectionRemovedStockItem(beforeItem, removedQty, beforeQty));
     }
   });
   const batch = Math.max(1, ...beforeItems.map(orderItemBatch)) + 1;
-  const additionalItems = prepareAdditionalOrderItems(beforeItems, nextItems, batch, note, now).map(stripOrderCorrectionCartMetadata);
-  return { activeOldItems, additionalItems, correctionRecords, restoredStockItems, now };
+  const unchangedLines = (nextItems || []).filter(item => !replacementItems.has(item));
+  const newItems = prepareAdditionalOrderItems(beforeItems, unchangedLines, batch, note, now).map(stripOrderCorrectionCartMetadata);
+  const correctedItems = tagOrderBatchItems([...replacementItems.values()], batch, note, now);
+  const additionalItems = [...newItems, ...correctedItems];
+  const stockAdditionalItems = [...newItems, ...replacementStockItems];
+  return { activeOldItems, additionalItems, correctionRecords, restoredStockItems, stockAdditionalItems, now };
 }
 
 async function saveOrderCorrection(event) {
@@ -12939,16 +12992,18 @@ async function saveOrderCorrection(event) {
   const nextItems = cart.map(item => ({ ...item }));
   const diff = buildOrderCorrectionDiff(order, nextItems, reason, note);
   if (!diff.correctionRecords.length && !diff.additionalItems.length) return toast("Belum ada perubahan koreksi.");
-  const limitedStockChanged = [...diff.restoredStockItems, ...diff.additionalItems].some(item => {
+  const stockProductAdditions = diff.stockAdditionalItems.filter(item => item.qty > 0);
+  const limitedStockChanged = [...diff.restoredStockItems, ...stockProductAdditions].some(item => {
+    if (!item.qty) return false;
     const product = state.products.find(candidate => candidate.id === item.productId);
     return item.stockTracked === true || limitedStockRequiresOnline(product, item.stockVariantKey || cartItemVariantKey(item));
   });
   if (limitedStockChanged && !canAttemptSupabaseSync()) return toast("Koreksi produk stok terbatas memerlukan koneksi internet.");
   let stockCommit = { accepted: true, token: "" };
-  if (diff.additionalItems.length) {
-    const stockValidation = validateLimitedStockItems(diff.additionalItems);
+  if (stockProductAdditions.length) {
+    const stockValidation = validateLimitedStockItems(stockProductAdditions);
     if (!stockValidation.ok) return toast(limitedStockMessage(stockValidation.product, stockValidation.variantKey, stockValidation.available));
-    stockCommit = await commitLimitedStockReservations(diff.additionalItems, order.number, "POS");
+    stockCommit = await commitLimitedStockReservations(stockProductAdditions, order.number, "POS");
     if (!stockCommit.accepted) return toast(limitedStockFailureMessage(stockCommit.product || stockValidation.product, stockCommit.variantKey || "", stockCommit));
   }
   const touchedProductIds = [];
@@ -12965,9 +13020,9 @@ async function saveOrderCorrection(event) {
       }
     }
   }
-  if (diff.additionalItems.length) {
-    touchedProductIds.push(...applyLimitedStockItems(diff.additionalItems, -1, `Tambahan koreksi ${order.number}`));
-    for (const item of diff.additionalItems) {
+  if (diff.stockAdditionalItems.length) {
+    touchedProductIds.push(...applyLimitedStockItems(diff.stockAdditionalItems, -1, `Tambahan koreksi ${order.number}`));
+    for (const item of diff.stockAdditionalItems) {
       for (const addon of item.addons || []) {
         const addonProduct = state.products.find(product => product.id === addon.id);
         if (addonProduct?.trackStock) {
@@ -12977,6 +13032,14 @@ async function saveOrderCorrection(event) {
         }
       }
     }
+  }
+  const trackedAdditions = new Map(diff.stockAdditionalItems
+    .filter(item => item.stockTracked && item.qty > 0).map(item => [item.lineId, item]));
+  for (const item of diff.additionalItems) {
+    const trackedItem = trackedAdditions.get(item.lineId);
+    if (!trackedItem) continue;
+    item.stockTracked = true;
+    item.stockVariantKey = trackedItem.stockVariantKey;
   }
   order.preparedItems ||= {};
   order.preparedItems.__corrections = [...orderCorrectionRecords(order), ...diff.correctionRecords];
@@ -13004,7 +13067,7 @@ async function saveOrderCorrection(event) {
   sessionStorage.setItem("pos_cart_step", "items");
   audit("Koreksi pesanan", `${order.number}; ${reason}; ${diff.correctionRecords.length} dikurangi; ${diff.additionalItems.length} tambahan`);
   saveState();
-  const committedProductIds = new Set([...limitedStockItemTotals(diff.additionalItems).values()].map(entry => entry.product.id));
+  const committedProductIds = new Set([...limitedStockItemTotals(stockProductAdditions).values()].map(entry => entry.product.id));
   syncProductsByIds(touchedProductIds.filter(productId => !committedProductIds.has(productId)));
   if (diff.additionalItems.length || diff.restoredStockItems.length) {
     rotateLimitedStockReservationToken("POS");
