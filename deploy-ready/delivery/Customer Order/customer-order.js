@@ -608,6 +608,7 @@
   let homePidigoBoundariesRequest;
   let homePinArea;
   let homeMapLibreMap = null;
+  const homeLostLocationMaps = new WeakSet();
   let homeMapLibreMarker = null;
   let homeDriverSearchMap;
 
@@ -909,8 +910,9 @@
     return homePidigoSearchRequest;
   }
 
-  function homeBindPidigoSearch(search, map, marker) {
-    if (!search) return;
+  function homeBindPidigoSearch(search) {
+    if (!search || search.dataset.mapSearchBound === "1") return;
+    search.dataset.mapSearchBound = "1";
     const input = search.querySelector("input");
     const results = search.querySelector(".customer-home-place-results");
     const message = results.querySelector("p");
@@ -941,6 +943,9 @@
           detail.textContent = [entry.category, entry.district].filter(Boolean).join(" · ");
           button.append(name, detail);
           button.addEventListener("click", () => {
+            const map = homeMapLibreMap;
+            const marker = homeMapLibreMarker;
+            if (!map || !marker || map.getContainer().parentElement !== search.parentElement) return;
             ++revision;
             input.value = entry.name;
             results.hidden = true;
@@ -1107,6 +1112,7 @@
   }
 
   function homePinCurrentLocation(options = {}) {
+    if (!options.silentError) homeRecoverLocationMap(true);
     if (!navigator.geolocation) {
       if (!options.silentError) selfOrderSubmitError = "Browser belum mendukung pin lokasi otomatis.";
       render();
@@ -1158,6 +1164,32 @@
     if (["loading", "error"].includes(String(checkout.locationStatus || ""))) return;
     homeAutoLocationRequested = true;
     homePinCurrentLocation();
+  }
+
+  function homeRecoverLocationMap(retryFailed = false) {
+    if (document.hidden) return;
+    const element = document.getElementById("customerHomeMapLibreMap");
+    if (!element) return;
+    const map = homeMapLibreMap;
+    if (map?.getContainer() === element) {
+      if (!homeLostLocationMaps.has(map)) {
+        map.resize();
+        map.triggerRepaint();
+        return;
+      }
+      homeMapLibreMap = null;
+      homeMapLibreMarker = null;
+      map.remove();
+      element.dataset.ready = "";
+    } else if (retryFailed && element.dataset.mapError === "1") {
+      element.dataset.mapError = "";
+      element.innerHTML = homeRenderMapLoading();
+    }
+    homeInitMapLibreLocationMap();
+  }
+
+  function homeResumeLocationMap() {
+    if (!document.hidden) window.requestAnimationFrame(() => homeRecoverLocationMap());
   }
 
   function homeInitMapLibreLocationMap() {
@@ -1242,6 +1274,18 @@
         }).setLngLat(center).addTo(map);
         homeMapLibreMap = map;
         homeMapLibreMarker = marker;
+        const canvas = map.getCanvas();
+        canvas.addEventListener("webglcontextlost", () => {
+          homeLostLocationMaps.add(map);
+          if (element.dataset.ready !== "1") return;
+          window.setTimeout(() => {
+            if (homeMapLibreMap === map && homeLostLocationMaps.has(map)) homeRecoverLocationMap();
+          }, 1000);
+        });
+        canvas.addEventListener("webglcontextrestored", () => {
+          homeLostLocationMaps.delete(map);
+          if (homeMapLibreMap === map) homeResumeLocationMap();
+        });
         map.setPadding({ top: 76 });
         map.dragPan.enable();
         map.touchZoomRotate.enable();
@@ -1275,7 +1319,7 @@
           markerElement.hidden = !homeHasPinnedLocation(homeCheckout());
           element.querySelector(".customer-home-map-loading")?.remove();
           homeRefreshLocationPinState();
-          homeBindPidigoSearch(element.parentElement.querySelector(".customer-home-place-search"), map, marker);
+          homeBindPidigoSearch(element.parentElement.querySelector(".customer-home-place-search"));
           window.setTimeout(() => { mapReadyForUserInput = true; }, 250);
         };
         map.on("idle", showReadyMap);
@@ -3105,6 +3149,8 @@
       });
       document.addEventListener("visibilitychange", homeResumeOrderStatus);
       window.addEventListener("pageshow", homeResumeOrderStatus);
+      document.addEventListener("visibilitychange", homeResumeLocationMap);
+      window.addEventListener("pageshow", homeResumeLocationMap);
       window.addEventListener("online", homeResumeOrderStatus);
       window.__customerHomeStatusRefreshTimer = window.setInterval(homeRefreshActiveOrderFromSupabase, HOME_STATUS_REFRESH_MS);
       window.setTimeout(() => {
