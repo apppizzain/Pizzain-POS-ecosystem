@@ -2164,6 +2164,7 @@ function isNewOrderStatus(order) {
 function detectNewIncomingOrders(orders = [], previousKeys = orderNotificationKnownKeys) {
   if (!orderNotificationArmed) return [];
   return (orders || []).filter(order => {
+    if (String(order?.source || "").trim().toLowerCase() === "kasir") return false;
     const key = orderNotificationKey(order);
     return key && !previousKeys.has(key) && isNewOrderStatus(order) && !order.cancelledAt;
   });
