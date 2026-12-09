@@ -1687,7 +1687,7 @@
           <label>
             <span class="sr-only">Patokan alamat</span>
             <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M5 3a1 1 0 0 0-1 1v17a1 1 0 1 0 2 0v-7h3c2 0 3 2 5 2h5.5l-2.2-4.5L19.5 7H14c-2 0-3-2-5-2H6V4a1 1 0 0 0-1-1Z"/></svg>
-            <textarea id="customerHomeAddressNote" required aria-required="true" rows="2" placeholder="Isi patokan alamat, misalnya rumah pagar hitam" oninput="CustomerOrder.captureCheckout('AddressNote')" ${homeCheckoutInvalidAttrs("AddressNote")}>${homeEscape(checkout.addressNote || "")}</textarea>
+            <textarea id="customerHomeAddressNote" required aria-required="true" rows="2" placeholder="Isi patokan alamat untuk membantu driver" oninput="CustomerOrder.captureCheckout('AddressNote')" ${homeCheckoutInvalidAttrs("AddressNote")}>${homeEscape(checkout.addressNote || "")}</textarea>
           </label>
           ${homeCheckoutFieldError("AddressNote")}
         </div>
