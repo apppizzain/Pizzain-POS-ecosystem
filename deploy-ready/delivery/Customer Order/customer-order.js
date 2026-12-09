@@ -6,6 +6,10 @@
   const HOME_PAYMENT_PROVIDER = "duitku";
   const HOME_STATUS_REFRESH_MS = 15000;
   const HOME_DRIVER_SEARCH_DURATION_MS = 5 * 60 * 1000;
+  const HOME_PIDIGO_ARCHIVE = "https://maps.pizzain.online/peta-beta-r2/pidie.pmtiles";
+  const HOME_PIDIGO_SEARCH_INDEX = "https://pidigo-peta.pages.dev/index-data.json";
+  const HOME_PIDIGO_VILLAGE_BOUNDARIES = new URL("batas-desa-pidie-big.geojson", HOME_PIDIGO_SEARCH_INDEX).href;
+  const HOME_PIDIGO_ATTRIBUTION = '<a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap</a> · <a href="https://protomaps.com/" target="_blank" rel="noopener">Protomaps</a> · BIG';
   const HOME_MAPLIBRE_ASSETS = [
     {
       id: "cdnjs",
@@ -119,7 +123,7 @@
       : `<div class="customer-home-support-item ${homeEscape(kind)} is-muted">${content}</div>`;
   }
 
-  function homeRenderSupportContact({ visible = homeSupportVisible } = {}) {
+  function homeRenderSupportContact({ visible = homeSupportVisible, mapSources = false } = {}) {
     const contact = homeSupportContact();
     const profileImage = String(state.settings?.selfOrderProfileImageDataUrl || state.settings?.receiptLogoDataUrl || "").trim();
     const logo = profileImage ? mediaImageTag(profileImage, "Logo kontak support", "", 120) : navIcon("selforder");
@@ -138,6 +142,7 @@
           ${homeRenderSupportItem("whatsapp", "WhatsApp", contact.phone, homeSupportWhatsappHref(contact.phone))}
           ${homeRenderSupportItem("address", "Alamat", contact.address, contact.mapsUrl)}
         </div>
+        ${mapSources ? `<p class="customer-home-map-sources"><strong>Sumber peta</strong> ${HOME_PIDIGO_ATTRIBUTION}</p>` : ""}
       </section>
     `;
   }
@@ -280,7 +285,7 @@
     return Math.round((elapsed / (expires - started)) * 100);
   }
 
-  function homeQueueDriverSearchSync(order) {
+  function homeQueueDriverSearchSync(order, expectedStatus) {
     if (!order) return;
     window.setTimeout(async () => {
       if (homeIsPayLaterOrder(order)) {
@@ -289,7 +294,7 @@
           const { data, error } = await supabaseClient.from("orders")
             .update({ customer_order_status: order.customerOrderStatus, updated_at: order.updatedAt })
             .eq("id", order.supabaseId)
-            .in("customer_order_status", ["SEARCHING_DRIVER", "NO_DRIVER_AVAILABLE"])
+            .in("customer_order_status", expectedStatus ? [expectedStatus] : ["SEARCHING_DRIVER", "NO_DRIVER_AVAILABLE"])
             .or("driver_id.is.null,driver_id.eq.")
             .select("id").maybeSingle();
           if (error || !data?.id) await homeRefreshActiveOrderFromSupabase({ force: true });
@@ -582,33 +587,9 @@
   }
 
   function homeLocationUiState(checkout = homeCheckout()) {
-    const pinned = homeHasPinnedLocation(checkout);
-    const status = String(checkout.locationStatus || "");
-    const loading = status === "loading";
-    const adjusted = pinned && status === "adjusted";
-    const confirmed = pinned && status === "ready";
-    const currentLocationSelected = confirmed && (checkout.locationSource === "gps"
-      || (!checkout.locationSource && Number(checkout.locationAccuracy) > 0));
     return {
-      pinned,
-      loading,
-      adjusted,
-      confirmed,
-      currentLocationSelected,
-      currentButton: loading ? "Mengambil lokasi…" : currentLocationSelected ? "Lokasi anda sudah dipilih" : "Pilih lokasi saya saat ini",
-      title: !pinned
-        ? "Lokasi belum dipilih"
-        : adjusted
-          ? "Lokasi perlu ditetapkan"
-          : "Lokasi sudah dipilih",
-      body: !pinned
-        ? "Silahkan tetapkan pin lokasi sesuai alamat"
-        : adjusted
-          ? "Pin sudah digeser. Tekan Tetapkan Lokasi untuk menyimpan titik ini."
-          : "Titik pengantaran sudah ditetapkan.",
-      button: loading ? "Mengambil lokasi..." : confirmed ? "Lokasi sudah dipilih" : "Tetapkan Lokasi",
-      buttonAction: adjusted ? "CustomerOrder.confirmPinnedLocation()" : "CustomerOrder.pinCurrentLocation()",
-      buttonDisabled: loading || confirmed
+      loading: checkout.locationStatus === "loading",
+      confirmed: homeHasPinnedLocation(checkout) && checkout.locationStatus === "ready"
     };
   }
 
@@ -620,56 +601,241 @@
   }
 
   let homeMapLibrePromise = null;
+  let homePidigoProtocol = null;
+  let homePidigoChangesRequest;
+  let homePidigoSearchRequest;
+  let homePidigoBoundariesRequest;
+  let homePinArea;
   let homeMapLibreMap = null;
   let homeMapLibreMarker = null;
+  let homeDriverSearchMap;
 
-  function homeGeoapifyApiKey() {
-    return String(window.GEOAPIFY_API_KEY || window.KASIRIN_GEOAPIFY_API_KEY || state.settings?.deliveryGeoapifyApiKey || "").trim();
+  async function homeShowDriverSearchMap(element) {
+    if (!element || element.dataset.started) return;
+    element.dataset.started = "1";
+    try {
+      const maplibre = await homeLoadMapLibre();
+      const style = await homePidigoMapStyle(maplibre);
+      if (!element.isConnected) return;
+      const outlet = homeDeliveryConfig();
+      const map = new maplibre.Map({ container: element, style, center: [outlet.storeLongitude, outlet.storeLatitude], zoom: 14, interactive: false, attributionControl: false });
+      homeDriverSearchMap = map;
+    } catch (error) {
+      console.warn("Peta pencarian driver belum tersedia", error);
+    }
   }
 
-  function homeGeoapifyStyleUrl() {
-    const key = homeGeoapifyApiKey();
-    const style = String(window.GEOAPIFY_MAP_STYLE || "osm-bright").trim() || "osm-bright";
-    return key
-      ? `https://maps.geoapify.com/v1/styles/${encodeURIComponent(style)}/style.json?apiKey=${encodeURIComponent(key)}`
-      : "";
+  function homePidigoArchiveUrl() {
+    return new URL(window.PIZZAIN_PIDIGO_ARCHIVE || HOME_PIDIGO_ARCHIVE, location.href);
   }
 
-  function homeGeoapifyStaticMapUrl(latitude, longitude) {
-    const key = homeGeoapifyApiKey();
-    if (!key) return "";
-    const style = String(window.GEOAPIFY_STATIC_MAP_STYLE || window.GEOAPIFY_MAP_STYLE || "osm-bright").trim() || "osm-bright";
-    const params = new URLSearchParams({
-      style,
-      width: "720",
-      height: "520",
-      scaleFactor: "2",
-      format: "png",
-      center: `lonlat:${longitude},${latitude}`,
-      zoom: String(homeLocationMapZoom()),
-      marker: `lonlat:${longitude},${latitude};type:material;color:#2f5592;size:large;icon:map-marker-alt;icontype:awesome;whitecircle:no`,
-      apiKey: key
+  function homeLoadPidigoChanges() {
+    homePidigoChangesRequest ??= fetch(new URL("perubahan-peta.json", homePidigoArchiveUrl()), { cache: "no-cache", signal: AbortSignal.timeout(4000) })
+      .then(response => response.ok ? response.json() : null)
+      .then(changes => changes?.version === 1 ? changes : null)
+      .catch(error => {
+        console.warn("Koreksi peta Pidigo gagal dimuat", error);
+        return null;
+      });
+    return homePidigoChangesRequest;
+  }
+
+  async function homePidigoMapStyle(maplibregl) {
+    const archive = homePidigoArchiveUrl();
+    const [pmtiles, basemaps] = await Promise.all([
+      import("https://cdn.jsdelivr.net/npm/pmtiles@4.5.0/+esm"),
+      import("https://cdn.jsdelivr.net/npm/@protomaps/basemaps@5.7.2/+esm")
+    ]);
+    if (!homePidigoProtocol) {
+      homePidigoProtocol = new pmtiles.Protocol();
+      maplibregl.addProtocol("pmtiles", homePidigoProtocol.tile);
+    }
+    const changes = await homeLoadPidigoChanges();
+    const features = Array.isArray(changes?.features)
+      ? changes.features.filter(feature => ["LineString", "Point"].includes(feature.geometry?.type)) : [];
+    const suppressed = { pois: [], places: [] };
+    if (changes?.version === 1) {
+      for (const [key, change] of Object.entries(changes.facilityChanges || {})) {
+        const match = /^pmtiles:(pois|places):(\d+)$/.exec(key);
+        if (!match || !["hide", "update"].includes(change?.action)) continue;
+        if (change.action === "update") {
+          if (!Array.isArray(change.xy) || change.xy.length !== 2 || !change.xy.every(Number.isFinite)) continue;
+          features.push({ type: "Feature", geometry: { type: "Point", coordinates: change.xy }, properties: { name: change.name } });
+        }
+        suppressed[match[1]].push(Number(match[2]));
+      }
+    }
+    const layers = basemaps.layers("pidie", basemaps.namedFlavor("light"), { lang: "id" }).map(layer => {
+      const ids = suppressed[layer["source-layer"]];
+      if (!ids?.length) return layer;
+      let filter = layer.filter ?? true;
+      // The place layers use legacy filters. Convert them before adding an expression.
+      if (filter[0] === "==" && typeof filter[1] === "string") {
+        filter = ["==", ["get", filter[1]], filter[2]];
+      } else if (filter[0] === "in" && typeof filter[1] === "string") {
+        filter = ["in", ["get", filter[1]], ["literal", filter.slice(2)]];
+      }
+      return { ...layer, filter: ["all", filter, ["!", ["in", ["id"], ["literal", ids]]]] };
     });
-    return `https://maps.geoapify.com/v1/staticmap?${params.toString()}`;
+    return {
+      version: 8,
+      glyphs: "https://protomaps.github.io/basemaps-assets/fonts/{fontstack}/{range}.pbf",
+      sprite: "https://protomaps.github.io/basemaps-assets/sprites/v4/light",
+      sources: {
+        pidie: {
+          type: "vector", url: `pmtiles://${archive.href}`,
+          attribution: HOME_PIDIGO_ATTRIBUTION
+        },
+        corrections: { type: "geojson", data: { type: "FeatureCollection", features } }
+      },
+      layers: [...layers,
+        { id: "pidigo-roads", type: "line", source: "corrections", filter: ["==", ["geometry-type"], "LineString"], paint: { "line-color": "#798eaa", "line-width": 2 } },
+        { id: "pidigo-places", type: "circle", source: "corrections", filter: ["==", ["geometry-type"], "Point"], paint: { "circle-color": "#365a7c", "circle-radius": 4, "circle-stroke-color": "#fff", "circle-stroke-width": 1 } },
+        { id: "pidigo-labels", type: "symbol", source: "corrections", filter: ["==", ["geometry-type"], "Point"], layout: { "text-field": ["get", "name"], "text-font": ["Noto Sans Regular"], "text-size": 12, "text-offset": [0, 0.8], "text-anchor": "top" }, paint: { "text-color": "#274258", "text-halo-color": "#fff", "text-halo-width": 1 } }
+      ]
+    };
+  }
+
+  function homeNormalizePlaceName(value) {
+    return value.toLocaleLowerCase("id-ID").normalize("NFD").replace(/\p{M}/gu, "").trim();
+  }
+
+  function homePointInAreaRing(lng, lat, ring) {
+    let inside = false;
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      const [ax, ay] = ring[i];
+      const [bx, by] = ring[j];
+      if ((ay > lat) !== (by > lat) && lng < (bx - ax) * (lat - ay) / (by - ay) + ax) inside = !inside;
+    }
+    return inside;
+  }
+
+  async function homeUpdatePinArea() {
+    const area = document.getElementById("customerHomePinArea");
+    if (!area) return;
+    const checkout = homeCheckout();
+    const marker = homeMapLibreMarker?.getLngLat();
+    const lng = homeCoordinate(checkout.longitude) ?? marker?.lng;
+    const lat = homeCoordinate(checkout.latitude) ?? marker?.lat;
+    if (!Number.isFinite(lng) || !Number.isFinite(lat)) return;
+    const key = `${lng},${lat}`;
+    area.dataset.point = key;
+    homePidigoBoundariesRequest ??= fetch(HOME_PIDIGO_VILLAGE_BOUNDARIES, { signal: AbortSignal.timeout(12000) })
+      .then(response => response.ok ? response.json() : null)
+      .catch(() => null);
+    const boundaries = await homePidigoBoundariesRequest;
+    if (!area.isConnected || area.dataset.point !== key) return;
+    if (homePinArea?.key !== key) {
+      const village = boundaries?.features?.find(({ geometry }) => {
+        const polygons = geometry?.type === "Polygon" ? [geometry.coordinates]
+          : geometry?.type === "MultiPolygon" ? geometry.coordinates : [];
+        return polygons.some(([outer, ...holes]) => homePointInAreaRing(lng, lat, outer)
+          && !holes.some(hole => homePointInAreaRing(lng, lat, hole)));
+      })?.properties;
+      const name = village?.WADMKD || village?.NAMOBJ || "Titik pengantaran";
+      const detail = [village?.WADMKC && `Kecamatan ${village.WADMKC}`, village?.WADMKK && `Kabupaten ${village.WADMKK}`, village?.WADMPR && `Provinsi ${village.WADMPR}`].filter(Boolean).join(" · ");
+      homePinArea = { key, name, detail: detail || `${lat.toFixed(5)}, ${lng.toFixed(5)}` };
+    }
+    area.querySelector("strong").textContent = homePinArea.name;
+    area.querySelector("small").textContent = homePinArea.detail;
+  }
+
+  function homeLoadPidigoSearchIndex() {
+    homePidigoSearchRequest ??= Promise.all([
+      fetch(HOME_PIDIGO_SEARCH_INDEX, { signal: AbortSignal.timeout(8000) }).then(response => {
+        if (!response.ok) throw new Error("Indeks pencarian Pidigo belum tersedia.");
+        return response.json();
+      }),
+      homeLoadPidigoChanges()
+    ]).then(([entries, changes]) => {
+      const added = (changes?.features || []).map(({ geometry, properties }) => ({
+        ...properties, xy: geometry?.type === "LineString" ? geometry.coordinates?.[0] : geometry?.coordinates
+      }));
+      const corrected = Object.values(changes?.facilityChanges || {}).filter(change => change?.action === "update");
+      const seen = new Set();
+      return [...corrected, ...added, ...entries].flatMap(entry => {
+        if (typeof entry?.name !== "string" || !Array.isArray(entry.xy) || entry.xy.length !== 2 || !entry.xy.every(Number.isFinite)) return [];
+        const nameKey = homeNormalizePlaceName(entry.name);
+        const key = JSON.stringify([nameKey, ...entry.xy.map(value => value.toFixed(6))]);
+        if (!nameKey || seen.has(key)) return [];
+        seen.add(key);
+        const terms = homeNormalizePlaceName([entry.name, entry.category, entry.district, ...(Array.isArray(entry.aliases) ? entry.aliases : [])].join(" "));
+        return [{ ...entry, nameKey, terms }];
+      });
+    }).catch(error => {
+      homePidigoSearchRequest = undefined;
+      throw error;
+    });
+    return homePidigoSearchRequest;
+  }
+
+  function homeBindPidigoSearch(search, map, marker) {
+    if (!search) return;
+    const input = search.querySelector("input");
+    const results = search.querySelector(".customer-home-place-results");
+    const message = results.querySelector("p");
+    const matches = results.querySelector("ul");
+    let revision = 0;
+    input.disabled = false;
+    input.addEventListener("input", async () => {
+      const current = ++revision;
+      const term = homeNormalizePlaceName(input.value);
+      matches.replaceChildren();
+      results.hidden = term.length < 2;
+      if (results.hidden) return;
+      message.textContent = "Mencari lokasi…";
+      try {
+        const entries = await homeLoadPidigoSearchIndex();
+        if (revision !== current) return;
+        const words = term.split(/\s+/);
+        const found = entries.filter(entry => words.every(word => entry.terms.includes(word)))
+          .sort((a, b) => Number(b.nameKey.startsWith(term)) - Number(a.nameKey.startsWith(term))).slice(0, 6);
+        message.textContent = found.length ? "" : "Lokasi belum ditemukan. Coba nama jalan atau gampong terdekat.";
+        for (const entry of found) {
+          const item = document.createElement("li");
+          const button = document.createElement("button");
+          button.type = "button";
+          const name = document.createElement("strong");
+          name.textContent = entry.name;
+          const detail = document.createElement("small");
+          detail.textContent = [entry.category, entry.district].filter(Boolean).join(" · ");
+          button.append(name, detail);
+          button.addEventListener("click", () => {
+            ++revision;
+            input.value = entry.name;
+            results.hidden = true;
+            marker.setLngLat(entry.xy);
+            map.jumpTo({ center: entry.xy, zoom: Math.max(15, map.getZoom()) });
+            homeUpdateLocationFromLatLng({ lng: entry.xy[0], lat: entry.xy[1] });
+            document.getElementById("customerHomeLocationButton")?.focus({ preventScroll: true });
+          });
+          item.append(button);
+          matches.append(item);
+        }
+      } catch {
+        if (revision === current) message.textContent = "Pencarian belum tersedia. Coba ketik lagi atau pilih titik di peta.";
+      }
+    });
+    search.addEventListener("keydown", event => {
+      if (results.hidden) return;
+      if (event.key === "Escape") {
+        ++revision;
+        results.hidden = true;
+        input.focus({ preventScroll: true });
+      } else if (event.target === input && ["Enter", "ArrowDown"].includes(event.key)) {
+        event.preventDefault();
+        const first = matches.querySelector("button");
+        if (event.key === "Enter") first?.click();
+        else first?.focus();
+      }
+    });
   }
 
   function homeRenderMapLoading(message = "Memuat peta...") {
     return `<div class="customer-home-map-loading" role="status" aria-live="polite"><span>${homeEscape(message)}</span></div>`;
   }
 
-  function homeRenderStaticLocationMap(latitude, longitude) {
-    const imageUrl = homeGeoapifyStaticMapUrl(latitude, longitude);
-    if (!imageUrl) return homeRenderMapLoading("API key Geoapify belum diatur.");
-    return `
-      <div class="customer-home-static-map">
-        ${homeRenderMapLoading()}
-        <img src="${homeEscape(imageUrl)}" alt="Peta lokasi pengantaran" loading="eager" onload="if (this.naturalWidth > 0) { this.parentElement.dataset.ready = '1'; this.parentElement.querySelector('.customer-home-map-loading')?.remove(); }" />
-        <button class="customer-home-static-map-action" type="button" onclick="CustomerOrder.pinCurrentLocation()">Lokasi terkini</button>
-      </div>
-    `;
-  }
-
-  function homeShowStaticLocationMapFallback(element, latitude, longitude, error) {
+  function homeShowLocationMapError(element, error) {
     if (error) console.warn("Peta lokasi interaktif gagal dimuat", error);
     try {
       if (homeMapLibreMap?.getContainer && homeMapLibreMap.getContainer() === element) {
@@ -680,10 +846,7 @@
     homeMapLibreMarker = null;
     element.dataset.ready = "";
     element.dataset.mapError = "1";
-    const pin = homeCheckout();
-    latitude = homeCoordinate(pin.latitude) ?? latitude;
-    longitude = homeCoordinate(pin.longitude) ?? longitude;
-    element.innerHTML = homeRenderStaticLocationMap(latitude, longitude);
+    element.innerHTML = homeRenderMapLoading("Peta belum bisa dimuat. Coba muat ulang atau gunakan Lokasi saat ini.");
   }
 
   function homeEnsureMapLibreStylesheet(asset) {
@@ -761,34 +924,18 @@
 
   function homeRefreshLocationPinState() {
     const ui = homeLocationUiState();
-    const section = document.querySelector(".customer-home-location-pin");
-    const title = document.getElementById("customerHomeLocationTitle");
-    const body = document.getElementById("customerHomeLocationBody");
     const button = document.getElementById("customerHomeLocationButton");
     const currentButton = document.getElementById("customerHomeCurrentLocationButton");
-    if (section) {
-      section.classList.toggle("is-pinned", ui.pinned);
-      section.classList.toggle("needs-confirmation", ui.adjusted);
-    }
-    if (title) title.textContent = ui.title;
-    if (body) {
-      body.textContent = document.querySelector(".customer-home-location-step") && !ui.confirmed && !ui.loading
-        ? "Pilih lokasimu saat ini atau\ngeser pin ke tujuanmu dan pilih Tetapkan lokasi."
-        : ui.body;
-      body.classList.toggle("warning", ui.adjusted);
-    }
     if (button) {
-      button.hidden = ui.currentLocationSelected && !document.querySelector(".customer-home-location-step");
-      button.textContent = ui.button;
-      button.disabled = ui.buttonDisabled;
+      button.querySelector("span").textContent = ui.confirmed ? "Titik ditetapkan" : "Tetapkan Titik Ini";
+      button.disabled = ui.loading || ui.confirmed;
       button.classList.toggle("is-confirmed", ui.confirmed);
-      button.setAttribute("onclick", ui.buttonAction);
     }
     if (currentButton) {
-      currentButton.textContent = document.querySelector(".customer-home-location-step") && !ui.loading ? "Lokasi saat ini" : ui.currentButton;
+      currentButton.querySelector("span").textContent = ui.loading ? "Mengambil lokasi…" : "Lokasi saya";
       currentButton.disabled = ui.loading;
-      currentButton.classList.toggle("is-confirmed", ui.currentLocationSelected);
     }
+    homeUpdatePinArea();
   }
 
   function homeUpdateLocationFromLatLng(latLng, options = {}) {
@@ -827,16 +974,13 @@
         location: `https://www.google.com/maps?q=${latitude},${longitude}`,
         locationAccuracy: Number(position.coords.accuracy || 0),
         locationPinnedAt: new Date().toISOString(),
-        locationStatus: "ready",
+        locationStatus: homeMapLibreMarker ? "adjusted" : "ready",
         locationSource: "gps"
       });
       selfOrderSubmitError = "";
       if (homeMapLibreMap && homeMapLibreMarker) {
         homeMapLibreMarker.setLngLat([longitude, latitude]);
         homeMapLibreMap.jumpTo({ center: [longitude, latitude], zoom: homeLocationMapZoom() });
-      } else {
-        const mapElement = document.getElementById("customerHomeMapLibreMap");
-        if (mapElement?.dataset.mapError === "1") mapElement.innerHTML = homeRenderStaticLocationMap(latitude, longitude);
       }
       render();
     }, error => {
@@ -875,11 +1019,6 @@
       element.innerHTML = homeRenderMapLoading("Gunakan Lokasi saat ini untuk memuat peta.");
       return;
     }
-    const styleUrl = homeGeoapifyStyleUrl();
-    if (!styleUrl) {
-      element.innerHTML = homeRenderMapLoading("API key Geoapify belum diatur.");
-      return;
-    }
     if (!element.querySelector(".customer-home-map-loading")) element.innerHTML = homeRenderMapLoading();
     try {
       if (homeMapLibreMap?.getContainer && homeMapLibreMap.getContainer() !== element) {
@@ -893,31 +1032,60 @@
     }
     element.dataset.ready = "loading";
     element.dataset.mapError = "";
+    const fallback = error => {
+      if (!document.body.contains(element)) return;
+      homeShowLocationMapError(element, error);
+    };
     homeLoadMapLibre()
-      .then(maplibregl => {
+      .then(async maplibregl => {
+        const style = await homePidigoMapStyle(maplibregl);
         if (!document.body.contains(element)) return;
         const currentPin = homeCheckout();
         const center = [homeCoordinate(currentPin.longitude) ?? longitude, homeCoordinate(currentPin.latitude) ?? latitude];
         const map = new maplibregl.Map({
           container: element,
-          style: styleUrl,
+          style,
           center,
           zoom: homeLocationMapZoom(currentPin),
-          attributionControl: { compact: true },
+          attributionControl: false,
           cooperativeGestures: false,
           dragRotate: false,
           pitchWithRotate: false
         });
         if (!element.closest?.(".customer-home-location-step")) map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-left");
         const markerElement = document.createElement("div");
-        markerElement.className = "customer-home-maplibre-pin";
+        markerElement.className = "customer-home-pin-marker";
+        markerElement.setAttribute("role", "group");
+        markerElement.setAttribute("aria-label", "Pin pengantaran");
+        markerElement.innerHTML = `
+          <svg class="customer-home-maplibre-pin" viewBox="0 0 44 52" aria-hidden="true">
+            <path d="M22 1.5C10.7 1.5 1.5 10.7 1.5 22c0 10 7 17.8 20.5 28.5C35.5 39.8 42.5 32 42.5 22 42.5 10.7 33.3 1.5 22 1.5Z" fill="currentColor" stroke="#fff" stroke-width="3" stroke-linejoin="round"/>
+            <circle cx="22" cy="21" r="7.5" fill="#fff"/>
+          </svg>
+          <div class="customer-home-pin-callout">
+            <button id="customerHomeLocationButton" type="button" aria-describedby="customerHomePinHint">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></svg><span>Tetapkan Titik Ini</span>
+            </button>
+            <p id="customerHomePinHint">Geser peta jika ingin ubah</p>
+          </div>`;
+        const confirmation = markerElement.querySelector("button");
+        confirmation.addEventListener("mousedown", event => event.stopPropagation());
+        confirmation.addEventListener("touchstart", event => event.stopPropagation(), { passive: true });
+        confirmation.addEventListener("click", event => {
+          event.stopPropagation();
+          if (!homeHasPinnedLocation(homeCheckout())) homeUpdateLocationFromLatLng(marker.getLngLat());
+          window.CustomerOrder.confirmPinnedLocation();
+        });
         markerElement.hidden = true;
         const marker = new maplibregl.Marker({
           element: markerElement,
+          anchor: "bottom",
+          subpixelPositioning: true,
           draggable: true
         }).setLngLat(center).addTo(map);
         homeMapLibreMap = map;
         homeMapLibreMarker = marker;
+        map.setPadding({ top: 76 });
         map.dragPan.enable();
         map.touchZoomRotate.enable();
         map.touchZoomRotate.disableRotation();
@@ -932,7 +1100,7 @@
           interactiveMapSettled = true;
           window.clearTimeout(interactiveMapTimeout);
           if (homeMapLibreMap !== map || !document.body.contains(element)) return;
-          homeShowStaticLocationMapFallback(element, latitude, longitude, error);
+          fallback(error);
         };
         const interactiveMapTimeout = window.setTimeout(() => {
           fallBackToStaticMap(new Error("MapLibre timeout."));
@@ -949,9 +1117,8 @@
           element.dataset.mapError = "";
           markerElement.hidden = false;
           element.querySelector(".customer-home-map-loading")?.remove();
-          const attribution = element.querySelector(".maplibregl-ctrl-attrib");
-          attribution?.removeAttribute("open");
-          attribution?.classList.remove("maplibregl-compact-show");
+          homeRefreshLocationPinState();
+          homeBindPidigoSearch(element.parentElement.querySelector(".customer-home-place-search"), map, marker);
           window.setTimeout(() => { mapReadyForUserInput = true; }, 250);
         };
         map.on("idle", showReadyMap);
@@ -994,36 +1161,9 @@
           markUserAdjustedMap();
           syncPosition(event.lngLat, { force: true });
         });
-        const locateControl = {
-          onAdd() {
-            const container = document.createElement("div");
-            const button = document.createElement("button");
-            container.className = "customer-home-map-locate-control maplibregl-ctrl";
-            container.dataset.motion = homeParams().search.get("motion") === "on" ? "on" : "auto";
-            button.type = "button";
-            button.innerHTML = '<span class="customer-home-locate-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/></svg></span><span class="customer-home-locate-label">Lokasi terkini</span>';
-            button.setAttribute("aria-label", "Pusatkan lokasi saya saat ini");
-            button.title = "Pusatkan lokasi saya";
-            button.addEventListener("click", event => {
-              event.preventDefault();
-              event.stopPropagation();
-              container.classList.add("is-used");
-              window.CustomerOrder?.pinCurrentLocation();
-            });
-            container.appendChild(button);
-            this._container = container;
-            return container;
-          },
-          onRemove() {
-            this._container?.remove();
-          }
-        };
-        map.addControl(locateControl, element.closest?.(".customer-home-location-step") ? "bottom-left" : "top-left");
         setTimeout(() => map.resize(), 0);
       })
-      .catch(error => {
-        homeShowStaticLocationMapFallback(element, latitude, longitude, error);
-      });
+      .catch(fallback);
   }
 
   function homePaymentProvider() {
@@ -1226,7 +1366,7 @@
     const outletName = branding.outlet;
     const profileImage = branding.image;
     const step = selfOrderStep();
-    const showBack = !["menu", "success", "detail"].includes(step);
+    const showBack = !["menu", "success", "detail"].includes(step) || homeDriverSearchFailed(step === "success" ? homeCurrentOrder() : null);
     return `
       <header class="self-order-topbar customer-home-topbar">
         ${showBack
@@ -1323,22 +1463,40 @@
     const ui = homeLocationUiState(checkout);
     return `<main class="self-order-main payment customer-home-location-step">
       <section class="customer-home-location-map-area" aria-label="Pin Lokasi Pengantaran">
-        <div class="customer-home-location-map-heading"><h2>Mau diantar ke mana?</h2></div>
+        <div class="customer-home-place-search" role="search" aria-label="Cari lokasi pengantaran">
+          <label>
+            <span class="sr-only">Cari jalan, gampong, atau tempat</span>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6"/><path d="m16 16 4 4"/></svg>
+            <input type="search" autocomplete="off" spellcheck="false" placeholder="Mau diantar kemana ?" disabled>
+          </label>
+          <div class="customer-home-place-results" hidden><p role="status"></p><ul aria-label="Hasil pencarian lokasi"></ul></div>
+        </div>
         <div id="customerHomeMapLibreMap" class="customer-home-maplibre-map">${homeRenderMapLoading()}</div>
+        <button id="customerHomeCurrentLocationButton" class="customer-home-location-gps" type="button" onclick="CustomerOrder.pinCurrentLocation()" ${ui.loading ? "disabled" : ""}>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 2v4m0 12v4M2 12h4m12 0h4"/><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.5"/></svg>
+          <span>${ui.loading ? "Mengambil lokasi…" : "Lokasi saya"}</span>
+        </button>
       </section>
       <section class="customer-home-location-sheet">
-        <span class="customer-home-location-sheet-handle" aria-hidden="true"></span>
-        <div class="customer-home-location-step-actions">
-          <button id="customerHomeCurrentLocationButton" type="button" onclick="CustomerOrder.pinCurrentLocation()" ${ui.loading ? "disabled" : ""}>${ui.loading ? "Mengambil lokasi…" : "Lokasi saat ini"}</button>
-          <button id="customerHomeLocationButton" type="button" class="${ui.confirmed ? "is-confirmed" : ""}" onclick="CustomerOrder.confirmPinnedLocation()" ${ui.loading || ui.confirmed ? "disabled" : ""}>${ui.confirmed ? "Lokasi ditetapkan ✓" : "Tetapkan lokasi"}</button>
+        <div class="customer-home-pin-area" id="customerHomePinArea" role="status">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M19 10c0 5-7 10-7 10s-7-5-7-10a7 7 0 1 1 14 0Z"/><circle cx="12" cy="10" r="2.3"/></svg>
+          <div><strong>${homeEscape(homePinArea?.name || "Titik pengantaran")}</strong><small>${homeEscape(homePinArea?.detail || "")}</small></div>
         </div>
-        <p id="customerHomeLocationBody" class="customer-home-location-sheet-status">${ui.confirmed || ui.loading ? homeEscape(ui.body) : "Pilih lokasimu saat ini atau\ngeser pin ke tujuanmu dan pilih Tetapkan lokasi."}</p>
+        <div class="customer-home-location-landmark">
+          <label>
+            <span class="sr-only">Patokan alamat</span>
+            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M5 3a1 1 0 0 0-1 1v17a1 1 0 1 0 2 0v-7h3c2 0 3 2 5 2h5.5l-2.2-4.5L19.5 7H14c-2 0-3-2-5-2H6V4a1 1 0 0 0-1-1Z"/></svg>
+            <textarea id="customerHomeAddressNote" required aria-required="true" rows="2" placeholder="Isi patokan alamat, misalnya rumah pagar hitam" oninput="CustomerOrder.captureCheckout('AddressNote')" ${homeCheckoutInvalidAttrs("AddressNote")}>${homeEscape(checkout.addressNote || "")}</textarea>
+          </label>
+          ${homeCheckoutFieldError("AddressNote")}
+        </div>
+      </section>
+      <div class="customer-home-location-footer">
         ${homeCheckoutFieldError("Location")}
-        <label class="customer-home-location-landmark"><span class="sr-only">Patokan alamat</span><textarea id="customerHomeAddressNote" required aria-required="true" rows="2" placeholder="Patokan alamat, contoh: rumah pagar hitam, depan apotek (wajib)" oninput="CustomerOrder.captureCheckout('AddressNote')" ${homeCheckoutInvalidAttrs("AddressNote")}>${homeEscape(checkout.addressNote || "")}</textarea></label>
-        ${homeCheckoutFieldError("AddressNote")}
         <button class="self-order-primary self-order-cart-pay customer-home-location-next" type="button" onclick="CustomerOrder.continueDeliveryLocation()" ${homeRouteRequest?.key === homeDeliveryRouteKey(checkout) ? "disabled" : ""}>${homeRouteRequest?.key === homeDeliveryRouteKey(checkout) ? "Menghitung rute…" : "Lanjut"}</button>
         ${selfOrderSubmitError ? `<p class="self-order-submit-error" role="alert">${homeEscape(selfOrderSubmitError)}</p>` : ""}
-      </section>
+      </div>
+      ${homeRenderSupportContact({ mapSources: true })}
     </main>`;
   }
 
@@ -1346,7 +1504,7 @@
     CustomerOrder.captureCheckout('AddressNote');
     const checkout = homeCheckout();
     const errors = {};
-    if (!homeHasPinnedLocation(checkout) || checkout.locationStatus !== "ready") errors.Location = "Tetapkan lokasi pengantaran terlebih dahulu.";
+    if (!homeHasPinnedLocation(checkout) || checkout.locationStatus !== "ready") errors.Location = "klik tetapkan titik terlebih dahulu";
     if (!String(checkout.addressNote || "").trim()) errors.AddressNote = "Isi patokan agar driver mudah menemukan alamatmu.";
     homeCheckoutErrors = errors;
     homeCheckoutValidationAttempted = true;
@@ -1392,15 +1550,15 @@
     const errors = homeCheckoutErrors || {};
     const finishLabel = selfOrderSubmitting ? "Mengirim pesanan..." : "Buat Pesanan";
     const serviceStrip = delivery
-      ? `<section class="customer-home-delivery-heading"><span class="customer-home-delivery-heading-icon" aria-hidden="true">${window.FresinGateway?.checkoutServiceArt?.("delivery") || homeDeliveryIconSvg()}</span><div><strong>Diantar (Delivery)</strong><small>Diantar oleh driver ke alamatmu</small></div></section>`
+      ? `<header class="customer-home-delivery-heading"><span class="customer-home-delivery-heading-icon" aria-hidden="true">${window.FresinGateway?.checkoutServiceArt?.("delivery") || homeDeliveryIconSvg()}</span><div><strong>Diantar (Delivery)</strong><small>Diantar oleh driver ke alamatmu</small></div></header>`
       : window.FresinGateway?.serviceStrip ? window.FresinGateway.serviceStrip("pickup", { change: false, checkout: true }) : "";
     const pickupHeader = serviceStrip || `<div class="fresin-service-strip is-pickup is-checkout-header"><span><span class="fresin-service-strip-icon">${homeTakeawayIconSvg()}</span><span class="fresin-service-strip-copy">Ambil di Outlet <small>mengambil sendiri pesanan di outlet Pizzain</small></span></span></div>`;
     return `
       <main class="self-order-main payment customer-home-checkout">
-        <section class="self-order-payment-shell customer-home-checkout-shell ${method === "PICKUP_PREORDER" ? "has-service-header" : ""}">
-          ${method === "PICKUP_PREORDER" ? pickupHeader : ""}
+        <section class="self-order-payment-shell customer-home-checkout-shell ${delivery || method === "PICKUP_PREORDER" ? "has-service-header" : ""}">
+          ${delivery ? serviceStrip : method === "PICKUP_PREORDER" ? pickupHeader : ""}
           <div class="self-order-checkout">
-            ${method === "PICKUP_PREORDER" ? "" : serviceStrip || `<section class="customer-home-service-strip ${method === "DELIVERY" ? "delivery" : "pickup"}">
+            ${delivery || method === "PICKUP_PREORDER" ? "" : serviceStrip || `<section class="customer-home-service-strip ${method === "DELIVERY" ? "delivery" : "pickup"}">
               <span class="customer-home-service-icon ${method === "DELIVERY" ? "delivery" : "pickup"}">${method === "DELIVERY" ? homeDeliveryIconSvg() : homeTakeawayIconSvg()}</span>
               <div class="customer-home-service-copy">
                 <strong>${method === "DELIVERY" ? "Delivery" : "Ambil Sendiri"}</strong>
@@ -1577,7 +1735,7 @@
         note: noteParts.join("\n"),
         status: "Pesanan Baru",
         paymentStatus: "Belum dibayar",
-        paymentMethod: checkout.method === "DELIVERY" ? "Bayar ke Kurir" : "Bayar di Outlet",
+        paymentMethod: checkout.method === "DELIVERY" ? "Bayar ke Driver" : "Bayar di Outlet",
         paymentProvider: checkout.method === "DELIVERY" ? "courier_cash" : "cash_at_outlet",
         paymentReference: "",
         receivedAmount: 0,
@@ -1800,13 +1958,26 @@
     render();
   }
 
+  function homeDriverSearchRetryKey(order) {
+    return "pizzain_driver_retry:" + (order.publicOrderToken || order.number);
+  }
+
+  function homeDriverSearchRetried(order) {
+    return Number(order.driverSearchRetries) > 0 || localStorage.getItem(homeDriverSearchRetryKey(order)) === "1";
+  }
+
+  function homeDriverSearchFailed(order) {
+    return Boolean(order && homeOrderKind(order) === "DELIVERY" && homeCustomerStatus(order) === "NO_DRIVER_AVAILABLE" && homeDriverSearchRetried(order));
+  }
+
   async function homeRetryDriverSearch() {
     const order = homeCurrentOrder();
-    if (!order || homeOrderKind(order) !== "DELIVERY" || homeIsPaid(order)) return;
+    if (!order || homeOrderKind(order) !== "DELIVERY" || homeIsPaid(order) || homeCustomerStatus(order) !== "NO_DRIVER_AVAILABLE" || homeDriverSearchRetried(order)) return;
+    localStorage.setItem(homeDriverSearchRetryKey(order), "1");
     homeStartDriverSearchSession(order);
     saveState();
     if (homeIsPayLaterOrder(order)) {
-      homeQueueDriverSearchSync(order);
+      homeQueueDriverSearchSync(order, "NO_DRIVER_AVAILABLE");
       render();
       return;
     }
@@ -1836,6 +2007,14 @@
     homeDriverSearchTickTimer = window.setTimeout(() => {
       homeDriverSearchTickTimer = null;
       const activeOrder = homeCurrentOrder();
+      const remaining = homeDriverSearchRemainingMs(activeOrder);
+      const timer = document.querySelector(".customer-home-driver-search-time strong");
+      if (activeOrder === order && remaining > 0 && timer && homeCustomerStatus(order) === "SEARCHING_DRIVER" && !homeStatusNeedsRefresh) {
+        timer.textContent = homeDriverSearchTimeLabel(remaining);
+        timer.closest(".customer-home-driver-search-panel").style.setProperty("--driver-search-progress", `${homeDriverSearchProgress(order)}%`);
+        homeScheduleDriverSearchTick();
+        return;
+      }
       if (activeOrder) homeEnsureDriverSearchSession(activeOrder);
       render();
     }, Math.max(250, Math.min(1000, remainingMs + 25)));
@@ -1967,25 +2146,24 @@
     const cancelled = status === "CANCELLED";
     const note = cancelled ? (order.cancelReason || "Pesanan dibatalkan.")
       : status === "COMPLETED" ? (delivery ? "Pesanan selesai. Terima kasih sudah memesan." : "Pesanan selesai, silakan ambil ke outlet segera ya.")
-      : status === "DELIVERING" ? "Kurir sedang mengantar pesananmu."
-      : ["READY", "READY_FOR_PICKUP"].includes(status) ? (delivery ? "Pesanan siap diambil kurir." : "Pesanan siap diambil di outlet.")
+      : status === "DELIVERING" ? "Driver sedang mengantar pesananmu."
+      : ["READY", "READY_FOR_PICKUP"].includes(status) ? (delivery ? "Pesanan siap diambil driver." : "Pesanan siap diambil di outlet.")
       : status === "PREPARING" ? "Pesanan sedang disiapkan oleh dapur."
-      : delivery && status === "SEARCHING_DRIVER" ? "Sedang mencari kurir untuk pesananmu."
-      : status === "NO_DRIVER_AVAILABLE" ? "Belum ada kurir yang menerima pesanan."
-      : delivery ? (order.confirmedAt ? "Pesananmu sudah diteruskan ke dapur." : "Menunggu kurir memproses pesananmu.")
+      : delivery && status === "SEARCHING_DRIVER" ? "Sedang mencari driver untuk pesananmu."
+      : status === "NO_DRIVER_AVAILABLE" ? "Belum ada driver yang menerima pesanan."
+      : delivery ? (order.confirmedAt ? "Pesananmu sudah diteruskan ke dapur." : "Menunggu driver memproses pesananmu.")
       : order.confirmedAt ? "Kasir sudah menerima pesananmu." : "Menunggu kasir menerima pesananmu.";
-    const paymentCopy = delivery ? "Bayar ke kurir" : homeIsPaid(order) ? "Lunas" : "Bayar saat ambil di outlet";
+    const paymentCopy = delivery ? "Bayar ke driver" : homeIsPaid(order) ? "Lunas" : "Bayar saat ambil di outlet";
     return `<main class="self-order-main success so-takeaway-success customer-home-cash-status${delivery ? " is-delivery" : ""}">
       <section class="self-order-success-card so-takeaway-status-card ${homeIsPaid(order) ? "is-paid" : "is-pending"}">
         ${window.SOTakeaway.renderHero({ title: cancelled ? "Pesanan dibatalkan" : delivery && status === "COMPLETED" ? "Pesanan terkirim" : "Pesanan berhasil dibuat", note: "", tone: cancelled ? "cancelled" : "waiting" })}
         ${window.SOTakeaway.renderDetails({ number: order.number, customer: order.customer, total: homeOrderTotal(order), order, paymentCopy })}
-        ${!cancelled && delivery && ["SEARCHING_DRIVER", "NO_DRIVER_AVAILABLE"].includes(status) ? homeRenderDriverSearchPanel(order) : ""}
         <section class="customer-home-progress-card" aria-label="Status pesanan terkini">
           ${cancelled ? "" : homeCashProgress(order)}
           <p class="customer-home-current-status ${cancelled ? "is-cancelled" : ""}" role="status" aria-live="polite">${cancelled ? '<strong>Keterangan pembatalan</strong>' : ""}<span>${homeEscape(note)}</span></p>
         </section>
         ${delivery ? homeDriverCard(order) : ""}
-        ${window.SOTakeaway.renderSuccessActions("CustomerOrder.startNewOrder()")}
+        ${window.SOTakeaway.renderSuccessActions("CustomerOrder.startNewOrder()", { showReceipt: delivery && !cancelled })}
       </section>${homeRenderSupportContact()}</main>`;
   }
 
@@ -2076,9 +2254,10 @@
 
   function homeDriverCard(order) {
     if (homeOrderKind(order) !== "DELIVERY" || !["DRIVER_ASSIGNED", "PREPARING", "READY_FOR_PICKUP", "PICKED_UP", "DELIVERING", "COMPLETED"].includes(homeCustomerStatus(order))) return "";
-    const driverName = order.driverName || HOME_CONFIG.driverName;
-    const phone = String(order.driverWhatsapp || HOME_CONFIG.driverWhatsapp || "").replace(/[^0-9]/g, "");
+    const driverName = order.driverName || "Driver pengantaran";
+    const phone = String(order.driverWhatsapp || "").replace(/[^0-9]/g, "");
     const text = encodeURIComponent(`Halo Kak ${driverName}, saya customer pesanan ${order.number}.`);
+    const metadata = [order.driverRating && `★ ${order.driverRating}`, order.driverVehicle, order.driverPlate].filter(Boolean).join(" · ");
     return `
       <div class="customer-home-driver-card">
         <div class="customer-home-driver-main">
@@ -2094,15 +2273,13 @@
             <circle cx="72" cy="67" r="14" fill="#eef4e4" stroke="#809951" stroke-width="2"/>
             <path d="m66 67 4 4 8-9" stroke="#5b8044" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
           </svg></span>
-          <div>
-            <small>Detail driver</small>
+          <div class="customer-home-driver-identity">
+            <small class="customer-home-driver-found">Driver pesananmu</small>
             <strong>${homeEscape(driverName)}</strong>
+            ${metadata ? `<small class="customer-home-driver-meta">${homeEscape(metadata)}</small>` : ""}
           </div>
           ${phone ? `
-            <span class="customer-home-driver-contact">
-              <small>Jika ada kendala pesanan</small>
-              <a class="customer-home-driver-whatsapp" href="https://wa.me/${homeEscape(phone)}?text=${text}" target="_blank" rel="noopener">Hubungi Driver</a>
-            </span>
+            <a class="customer-home-driver-chat" href="https://wa.me/${homeEscape(phone)}?text=${text}" target="_blank" rel="noopener"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M4 3h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H8l-6 3V5a2 2 0 0 1 2-2Zm3 6v2h10V9H7Zm0 4v2h7v-2H7Z"/></svg>Chat</a>
           ` : ""}
         </div>
       </div>
@@ -2138,36 +2315,30 @@
   }
 
   function homeRenderDriverSearchPanel(order) {
-    const status = homeCustomerStatus(order);
-    const expired = status === "NO_DRIVER_AVAILABLE";
+    const expired = homeCustomerStatus(order) === "NO_DRIVER_AVAILABLE";
+    const failed = homeDriverSearchFailed(order);
     const remainingMs = homeDriverSearchRemainingMs(order);
     const progress = expired ? 100 : homeDriverSearchProgress(order);
-    const radarMotion = new URLSearchParams(location.search).get("motion") === "off" ? "off" : "on";
+    const motionPreference = homeParams().search.get("motion");
+    const motion = motionPreference === "off" || motionPreference === "on" ? motionPreference : "auto";
     return `
-      <section class="customer-home-driver-search-panel ${expired ? "is-expired" : ""}" data-motion="${radarMotion}" style="--driver-search-progress: ${progress}%;" aria-live="polite">
-        <div class="customer-home-driver-search-visual" aria-hidden="true">
-          ${expired ? `<span class="customer-home-driver-unavailable"><svg viewBox="0 0 112 104" fill="none" xmlns="http://www.w3.org/2000/svg">
-            <circle cx="52" cy="50" r="43" fill="#f7e8cd"/>
-            <path d="M15 58a39 39 0 0 1 60-40" stroke="#d1aa6c" stroke-width="1.5" stroke-linecap="round" stroke-dasharray="3 5"/>
-            <path d="M26 87c1-17 11-26 26-26s25 9 26 26" fill="#e4b36b" stroke="#9b6c35" stroke-width="2" stroke-linejoin="round"/>
-            <path d="m42 65 10 11 10-11M52 76v11" stroke="#fff8e9" stroke-width="3" stroke-linecap="round"/>
-            <path d="M35 39h34v12c0 12-8 19-17 19s-17-7-17-19V39Z" fill="#fff8ea" stroke="#9b6c35" stroke-width="2"/>
-            <path d="M32 43v-7a20 20 0 0 1 40 0v7H32Z" fill="#c38b45" stroke="#9b6c35" stroke-width="2"/>
-            <path d="M52 17v14M32 43h40" stroke="#fff2d7" stroke-width="3" stroke-linecap="round"/>
-            <path d="M45 52h1m12 0h1m-11 9h8" stroke="#9b6c35" stroke-width="2.5" stroke-linecap="round"/>
-            <circle cx="83" cy="72" r="17" fill="#fffaf1" stroke="#bd8740" stroke-width="2"/>
-            <path d="M76 72h14" stroke="#b57932" stroke-width="3" stroke-linecap="round"/>
-          </svg></span>` : `<span class="customer-home-driver-radar"><i></i></span>`}
+      <main class="self-order-main customer-home-driver-search-page">
+        <div class="customer-home-driver-search-map">
+          <div id="customerHomeDriverSearchMap" aria-hidden="true"></div>
+          <div class="customer-home-driver-search-point" data-motion="${motion}" data-expired="${expired}">
+            <span aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M19 10c0 5-7 10-7 10s-7-5-7-10a7 7 0 1 1 14 0Z"/><circle cx="12" cy="10" r="2.3"/></svg></span>
+            <b>Titik Jemput</b>
+          </div>
         </div>
-        <div class="customer-home-driver-search-copy">
-          <h3>${expired ? "Driver belum tersedia" : "Menghubungi driver terdekat"}</h3>
-          <p class="customer-home-driver-search-chip">${expired ? "Belum ada driver yang menerima pesanan ini. Kamu bisa mencoba mencari driver lagi tanpa membuat pesanan baru." : homeIsPayLaterOrder(order) ? "Tunggu sebentar, kurir sedang menerima tawaran pengantaran." : "Tunggu sebentar, driver sedang menerima tawaran pengantaran. Halaman pembayaran akan terbuka setelah driver ditemukan."}</p>
-          ${expired ? "" : '<div class="customer-home-driver-search-progress"><span></span></div>'}
-          ${expired
-            ? `<button class="self-order-primary" type="button" onclick="CustomerOrder.retryDriverSearch()">Coba Cari Driver Lagi</button>`
-            : `<strong class="customer-home-driver-search-timer">${homeDriverSearchTimeLabel(remainingMs)}</strong><em>Maksimal 5 menit untuk satu sesi pencarian.</em>`}
-        </div>
-      </section>
+        <section class="customer-home-driver-search-panel ${expired ? "is-expired" : ""}" style="--driver-search-progress: ${progress}%;">
+          <h2>${failed ? "Pesanan gagal menemukan driver" : expired ? "Driver belum tersedia" : "Mencari driver terdekat…"}</h2>
+          <p${failed ? ' class="customer-home-driver-search-failed-note"' : ""}>${failed ? "Maaf, driver sedang offline, coba beberapa saat lagi ya" : expired ? "Kamu bisa mencoba mencari driver sekali lagi." : "Menghubungi driver di sekitar titik jemput."}</p>
+          ${expired ? "" : `<div class="customer-home-driver-search-progress"><span></span></div><div class="customer-home-driver-search-time"><span>Sisa waktu pencarian</span><strong>${homeDriverSearchTimeLabel(remainingMs)}</strong></div>`}
+          ${expired && !failed ? '<button class="self-order-primary" type="button" onclick="CustomerOrder.retryDriverSearch()">Coba Cari Driver Lagi</button>' : ""}
+          ${homeOrderSummaryCard(order)}
+        </section>
+        ${homeRenderSupportContact({ mapSources: true })}
+      </main>
     `;
   }
 
@@ -2176,17 +2347,17 @@
     if (!order) return homeRenderOrdersList();
     homeEnsureDriverSearchSession(order);
     if (homeOrderKind(order) === "DELIVERY" && homeStatusNeedsRefresh && !homeStatusIsFinal(order)) return homeRenderStatusSync();
+    if (homeOrderKind(order) === "DELIVERY" && ["SEARCHING_DRIVER", "NO_DRIVER_AVAILABLE"].includes(homeCustomerStatus(order))) {
+      return homeRenderDriverSearchPanel(order);
+    }
     if (homeIsPayLaterOrder(order)) return homeRenderCashStatus(order);
     const paid = homeIsPaid(order);
     const kind = homeOrderKind(order);
     const status = homeCustomerStatus(order);
     const canPay = kind !== "DELIVERY" || homeDeliveryCanPay(order);
-    const waitingDriverBeforePayment = kind === "DELIVERY" && !paid && !canPay;
-    const driverSearchExpired = kind === "DELIVERY" && !paid && status === "NO_DRIVER_AVAILABLE";
     return `
       <main class="self-order-main success customer-home-status">
         <section class="customer-home-tracking-card">
-          ${waitingDriverBeforePayment || driverSearchExpired ? homeRenderDriverSearchPanel(order) : ""}
           ${!paid && canPay ? homePaymentPage(order) : ""}
           ${homeOrderSummaryCard(order)}
           <section class="customer-home-status-panel">
@@ -2195,7 +2366,7 @@
           </section>
           ${homeDriverCard(order)}
           ${homeDevStatusButtons(order)}
-          ${window.SOTakeaway.renderSuccessActions("CustomerOrder.startNewOrder()")}
+          ${window.SOTakeaway.renderSuccessActions("CustomerOrder.startNewOrder()", { showReceipt: kind === "DELIVERY" && canPay })}
         </section>
         ${homeRenderSupportContact()}
       </main>
@@ -2378,12 +2549,16 @@
         deliveryLatitude: order.deliveryLatitude,
         deliveryLongitude: order.deliveryLongitude,
         driverSearchStartedAt: searchStartedAt,
+        driverSearchRetries: orderRow.driver_search_retries,
         driverSearchExpiresAt: searchExpiresAt,
         driverSearchExpiredAt: order.driverSearchExpiredAt,
         driverSearchMatchedAt: order.driverSearchMatchedAt,
         driverId: orderRow.driver_id || liveOrder.driverId || order.driverId,
         driverName: orderRow.driver_name || liveOrder.driverName || order.driverName,
         driverWhatsapp: orderRow.driver_phone || liveOrder.driverWhatsapp || order.driverWhatsapp,
+        driverRating: orderRow.driver_rating ?? order.driverRating,
+        driverVehicle: orderRow.driver_vehicle ?? order.driverVehicle,
+        driverPlate: orderRow.driver_plate ?? order.driverPlate,
         paymentProvider: orderRow.payment_provider || order.paymentProvider,
         paymentReference: orderRow.payment_reference || order.paymentReference,
         paymentGatewayTransactionId: orderRow.payment_gateway_transaction_id || order.paymentGatewayTransactionId,
@@ -2435,6 +2610,7 @@
 
   function homeGoBack() {
     if (!homeIsMode()) return;
+    if (selfOrderStep() === "success" && homeDriverSearchFailed(homeCurrentOrder())) return homeStartNewOrder();
     if (selfOrderStep() === "payment" && homeCheckout().method === "DELIVERY" && homeCheckout().deliveryStage === "details") return homeEditDeliveryLocation();
     const currentStep = selfOrderStep();
     if (history.state?.selfOrderStep === currentStep && history.length > 1) {
@@ -2469,16 +2645,42 @@
       if (homeIsMode()) homePreventEmptyCartAccess();
       // Live data updates replace the checkout markup; keep its WebGL canvas and camera.
       const locationMap = homeIsMode() ? document.getElementById("customerHomeMapLibreMap") : null;
+      const driverMap = document.getElementById("customerHomeDriverSearchMap");
+      const driverDetails = document.querySelector(".customer-home-driver-search-page .customer-home-payment-breakdown");
+      const driverSummaryFocused = driverDetails?.querySelector("summary") === document.activeElement;
+      const placeSearch = locationMap?.parentElement.querySelector(".customer-home-place-search");
+      const searchFocus = placeSearch?.contains(document.activeElement) ? document.activeElement : null;
       const result = baseRender.apply(this, arguments);
+      if (driverDetails) {
+        const nextDetails = document.querySelector(".customer-home-driver-search-page .customer-home-payment-breakdown");
+        if (nextDetails) {
+          nextDetails.open = driverDetails.open;
+          if (driverSummaryFocused) nextDetails.querySelector("summary")?.focus({ preventScroll: true });
+        }
+      }
+      let nextDriverMap = document.getElementById("customerHomeDriverSearchMap");
+      if (driverMap && nextDriverMap) {
+        nextDriverMap.replaceWith(driverMap);
+        nextDriverMap = driverMap;
+      } else if (driverMap) {
+        homeDriverSearchMap?.remove();
+        homeDriverSearchMap = null;
+      }
+      homeShowDriverSearchMap(nextDriverMap);
       const nextLocationMap = document.getElementById("customerHomeMapLibreMap");
       if (locationMap && nextLocationMap && nextLocationMap !== locationMap) {
         nextLocationMap.replaceWith(locationMap);
+        if (placeSearch) {
+          locationMap.parentElement.querySelector(".customer-home-place-search")?.replaceWith(placeSearch);
+          searchFocus?.focus({ preventScroll: true });
+        }
       } else if (locationMap && !nextLocationMap) {
         homeMapLibreMap?.remove();
         homeMapLibreMap = null;
         homeMapLibreMarker = null;
       }
       if (homeIsMode()) {
+        if (nextLocationMap) homeRefreshLocationPinState();
         homeScheduleDriverSearchTick();
         window.setTimeout(() => {
           homeMaybeAutoPinCurrentLocation();

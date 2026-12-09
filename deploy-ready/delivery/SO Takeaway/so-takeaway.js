@@ -482,10 +482,11 @@
     </header>`;
   }
 
-  function soTakeawaySuccessActions(againAction) {
+  function soTakeawaySuccessActions(againAction, { showReceipt = false } = {}) {
     const takeaway = againAction === "window.SOTakeaway.newOrder(event)";
-    return `<div class="fresin-order-success-actions">
-      <button class="self-order-secondary fresin-view-receipt" type="button" onclick="window.FresinGateway ? window.FresinGateway.showOrders() : window.SOTakeaway.openReceipt()">Lihat Pesanan</button>
+    return `<div class="fresin-order-success-actions${showReceipt ? " has-receipt-action" : ""}">
+      <button class="self-order-secondary fresin-view-receipt" type="button" onclick="window.FresinGateway ? window.FresinGateway.showOrders() : window.SOTakeaway.openReceipt()">${showReceipt ? "Pesanan" : "Lihat Pesanan"}</button>
+      ${showReceipt ? '<button class="self-order-secondary" type="button" onclick="window.SOTakeaway.openReceipt()">Struk</button>' : ""}
       <button class="self-order-primary ${takeaway ? "so-takeaway-new-order-btn" : ""}" ${takeaway ? 'data-so-takeaway-new-order="1"' : ""} type="button" onclick="${soTakeawayEscape(againAction)}">Pesan Lagi</button>
     </div>`;
   }
@@ -944,8 +945,8 @@
     if (status === "CANCELLED" || order.status === "Dibatalkan") return "Dibatalkan";
     if (status === "COMPLETED") return "Selesai diantar";
     if (status === "DELIVERING") return "Sedang diantar";
-    if (status === "PICKED_UP") return "Diambil kurir";
-    if (status === "READY_FOR_PICKUP" || ["Siap Diambil", "Selesai"].includes(order.status)) return "Siap diambil kurir";
+    if (status === "PICKED_UP") return "Diambil driver";
+    if (status === "READY_FOR_PICKUP" || ["Siap Diambil", "Selesai"].includes(order.status)) return "Siap diambil driver";
     if (status === "PREPARING" || order.status === "Sedang Disiapkan") return "Diproses dapur";
     return "Baru";
   }
