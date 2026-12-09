@@ -2054,10 +2054,11 @@
 
 /* Fit the location step to the visible viewport; the map takes the remaining space. */
 html:has(.customer-home-location-step), body:has(.customer-home-location-step) { height:100%; overflow:hidden; }
-.app-shell.view-selforder:has(.customer-home-location-step),
+/* Anchor the shell to the browser rather than treating a viewport unit as its height. */
+.app-shell.view-selforder:has(.customer-home-location-step) { position:fixed; inset:0; height:auto; min-height:0; overflow:hidden; }
 .app-shell.view-selforder .content:has(.customer-home-location-step),
-.view-selforder .page:has(.customer-home-location-step) { height:100svh; min-height:0; overflow:hidden; }
-.self-order-app:has(.customer-home-location-step) { display:flex; flex-direction:column; height:100svh; height:min(100svh, var(--delivery-visible-height, 100svh)); min-height:0; padding:0; overflow:hidden; }
+.view-selforder .page:has(.customer-home-location-step) { height:100%; min-height:0; overflow:hidden; }
+.self-order-app:has(.customer-home-location-step) { display:flex; flex-direction:column; height:100%; max-height:var(--delivery-visible-height, 100%); min-height:0; padding:0; overflow:hidden; }
 .self-order-app:has(.customer-home-location-step) > .self-order-topbar { flex-shrink:0; }
 .self-order-app > .customer-home-location-step { display:grid; grid-template-rows:minmax(0, 1fr) auto; flex:1; min-height:0; margin:0; padding:0; border-radius:0; overflow-y:auto; }
 .customer-home-location-step .customer-home-location-map-area { flex:1; min-height:0; isolation:isolate; z-index:0; }
