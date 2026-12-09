@@ -2845,7 +2845,12 @@
     const locationStep = document.querySelector(".customer-home-location-step, .customer-home-driver-search-page");
     if (!locationStep) return;
     const app = locationStep.closest(".self-order-app");
-    if (viewport?.scale === 1 && viewport.height > 0) {
+    if (locationStep.classList.contains("customer-home-location-step")) {
+      // Browser chrome and the keyboard can update the layout and visual viewports separately.
+      let height = window.innerHeight;
+      if (viewport?.scale === 1 && viewport.height > 0) height = Math.min(height, viewport.height);
+      if (height > 0) app?.style.setProperty("--delivery-visible-height", Math.floor(height) + "px");
+    } else if (viewport?.scale === 1 && viewport.height > 0) {
       app?.style.setProperty("--delivery-visible-height", Math.floor(viewport.height) + "px");
     }
     homeMapLibreMap?.resize();
@@ -2854,6 +2859,7 @@
 
   function homeInstall() {
     homePrimeMode();
+    window.addEventListener("resize", homeFitLocationViewport);
     window.visualViewport?.addEventListener("resize", homeFitLocationViewport);
 
     const baseRender = render;

@@ -2059,7 +2059,7 @@ html:has(.customer-home-location-step), body:has(.customer-home-location-step) {
 .view-selforder .page:has(.customer-home-location-step) { height:100svh; height:100dvh; min-height:0; overflow:hidden; }
 .self-order-app:has(.customer-home-location-step) { display:flex; flex-direction:column; height:100svh; height:min(100dvh, var(--delivery-visible-height, 100dvh)); min-height:0; padding:0; overflow:hidden; }
 .self-order-app:has(.customer-home-location-step) > .self-order-topbar { flex-shrink:0; }
-.self-order-app > .customer-home-location-step { display:grid; grid-template-rows:minmax(0, 1fr) auto; flex:1; min-height:0; margin:0; padding:0; border-radius:0; }
+.self-order-app > .customer-home-location-step { display:grid; grid-template-rows:minmax(0, 1fr) auto; flex:1; min-height:0; margin:0; padding:0; border-radius:0; overflow-y:auto; }
 .customer-home-location-step .customer-home-location-map-area { flex:1; min-height:0; isolation:isolate; z-index:0; }
 .customer-home-location-step .customer-home-maplibre-map { position:absolute; inset:0 0 -22px; width:100%; height:auto; min-height:0; }
 .customer-home-location-step .customer-home-location-sheet { flex-shrink:0; }
