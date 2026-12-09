@@ -603,6 +603,7 @@
   let homeMapLibrePromise = null;
   let homePidigoProtocol = null;
   let homePidigoChangesRequest;
+  let homePidigoFacilitiesRequest;
   let homePidigoSearchRequest;
   let homePidigoBoundariesRequest;
   let homePinArea;
@@ -619,6 +620,7 @@
       if (!element.isConnected) return;
       const outlet = homeDeliveryConfig();
       const map = new maplibre.Map({ container: element, style, center: [outlet.storeLongitude, outlet.storeLatitude], zoom: 14, interactive: false, attributionControl: false });
+      homeRegisterPidigoPins(map);
       homeDriverSearchMap = map;
     } catch (error) {
       console.warn("Peta pencarian driver belum tersedia", error);
@@ -640,32 +642,157 @@
     return homePidigoChangesRequest;
   }
 
+  function homeLoadPidigoFacilities() {
+    const url = new URL("tempat-publik-pidie-big.geojson", HOME_PIDIGO_SEARCH_INDEX);
+    homePidigoFacilitiesRequest ??= fetch(url, { signal: AbortSignal.timeout(5000) })
+      .then(response => {
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        return response.json();
+      })
+      .catch(error => {
+        homePidigoFacilitiesRequest = null;
+        console.warn("Fasilitas publik Pidigo gagal dimuat", error);
+        return null;
+      });
+    return homePidigoFacilitiesRequest;
+  }
+
+  const HOME_PIDIGO_PIN_TYPES = {
+    'Apotek':['#f24652','M2 5h20l-5 8 4 8H3l4-8Z M12 5l2-4h4l-2 4Z'],
+    'Gedung Pendidikan':['#225fc6','M3 9L12 4l9 5-9 5-9-5 M6 11v5q6 5 12 0v-5'],
+    'Bangunan Peribadatan':['#7441a3','M17 5a8 8 0 1 0 2 12A7 7 0 0 1 17 5Z'],
+    'Puskesmas':['#b32c50','M12 5v14 M5 12h14'],
+    'Layanan Kesehatan':['#a44030','M12 19 5 12c-5-5 2-9 7-4 5-5 12-1 7 4Z'],
+    'Gelanggang Olahraga':['#087f64','M5 5l14 14 M5 19 19 5 M3 7l4-4 M17 21l4-4 M3 17l4 4 M17 3l4 4'],
+    'Bangunan Usaha':['#079dec','M4 9h16l2 13H2Z M8 10V6a4 4 0 0 1 8 0v4 M9 14q3 4 6 0'],
+    'Kantor Pos':['#805b02','M3 6h18v12H3Z M3 7l9 7 9-7'],
+    'Kantor Perusahaan Air Minum':['#12688d','M12 3c4 5 7 8 7 12a7 7 0 0 1-14 0c0-4 3-7 7-12Z'],
+    'Masjid':['#7441a3','M3 20h18 M4 20V9l2-3 2 3v11 M10 20v-7c0-3 3-5 5-7 2 2 5 4 5 7v7 M10 13h10 M13 20v-3a2 2 0 0 1 4 0v3'],
+    'Tugu':['#23756d','M3 21h18 M6 18h12 M8 15h8 M9 15l2-9 1-3 1 3 2 9'],
+    'Lokasi antar':['#1766dc','M12 8a4 4 0 1 0 0 8a4 4 0 1 0 0-8Z']
+  };
+
+  function homePidigoPinCategory(name, category) {
+    const cleaned = String(category || "").replace(/ \(titik\)$/i, "");
+    if (/^apotek\b/i.test(name)) return "Apotek";
+    if (/^(masjid|mesjid|masjed)\b/i.test(name)) return "Masjid";
+    return Object.hasOwn(HOME_PIDIGO_PIN_TYPES, cleaned) ? cleaned : "Lokasi antar";
+  }
+
+  function homeRegisterPidigoPins(map) {
+    map.on("styleimagemissing", ({ id }) => {
+      if (!id.startsWith("fresin-poi:") || map.hasImage(id)) return;
+      const category = id.slice("fresin-poi:".length);
+      const appearance = HOME_PIDIGO_PIN_TYPES[category];
+      if (!appearance) return;
+      const [color, path] = appearance;
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = 84;
+      const ctx = canvas.getContext("2d");
+      ctx.translate(10, 1);
+      const body = new Path2D("M32 7C15 7 3 20 3 36c0 13 8 23 20 34 5 5 13 5 18 0C53 59 61 49 61 36 61 20 49 7 32 7Z");
+      ctx.fillStyle = "#fff";
+      ctx.shadowColor = "rgba(28,37,45,.46)";
+      ctx.shadowBlur = 6;
+      ctx.shadowOffsetY = 4;
+      ctx.fill(body);
+      ctx.shadowColor = "transparent";
+      ctx.beginPath();
+      ctx.arc(32, 36, 23.5, 0, Math.PI * 2);
+      ctx.fillStyle = color;
+      ctx.fill();
+      ctx.translate(17.6, 21.6);
+      ctx.scale(1.2, 1.2);
+      ctx.fillStyle = "#fff";
+      const glyph = new Path2D(path);
+      if (category === "Apotek" || category === "Lokasi antar") {
+        ctx.fill(glyph);
+      } else {
+        ctx.strokeStyle = "#fff";
+        ctx.lineWidth = 2.2;
+        ctx.lineCap = ctx.lineJoin = "round";
+        ctx.stroke(glyph);
+      }
+      map.addImage(id, ctx.getImageData(0, 0, canvas.width, canvas.height), { pixelRatio: 3 });
+    });
+  }
+
+  function homePidigoBaseLayers(basemaps) {
+    const light = basemaps.namedFlavor("light");
+    const palette = {
+      ...light,
+      background: "#f1f0ee", earth: "#f4f3f0", water: "#6bbce4", buildings: "#e1ded9",
+      park_a: "#e2efdf", park_b: "#cde9d4", wood_a: "#e1f0e5", wood_b: "#d0eadb",
+      landcover: { ...light.landcover, farmland: "#e6f2df", urban_area: "#efeeeb", forest: "#d7ecdf" },
+      highway: "#9da1a5", major: "#b8bbbe", link: "#c4c7ca",
+      minor_a: "#dadcde", minor_b: "#e1e3e5", minor_casing: "#c9cdd0",
+      other: "#d8dbdd", minor_service: "#e7e9eb", minor_service_casing: "#d5d8db",
+      highway_casing_early: "#868c91", highway_casing_late: "#868c91",
+      major_casing_early: "#a2a7ab", major_casing_late: "#a2a7ab", link_casing: "#afb4b8",
+      bridges_highway: "#9da1a5", bridges_highway_casing: "#868c91",
+      bridges_major: "#b8bbbe", bridges_major_casing: "#a2a7ab",
+      bridges_link: "#c4c7ca", bridges_link_casing: "#afb4b8", bridges_minor_casing: "#c9cdd0",
+      roads_label_major: "#333b43", roads_label_minor: "#4f5e6b", roads_label_major_halo: "#f5f8fa"
+    };
+    return basemaps.layers("pidie", palette, { lang: "id" }).map(layer => {
+      if (!["roads_major", "roads_bridges_major"].includes(layer.id)) return layer;
+      const color = ["match", ["get", "kind_detail"], ["trunk", "primary"], palette.highway, palette.major];
+      return { ...layer, paint: { ...layer.paint, "line-color": color } };
+    });
+  }
+
+  function homePidigoPoint(coordinates, name, category) {
+    if (!Array.isArray(coordinates) || coordinates.length !== 2 || !coordinates.every(Number.isFinite)) return null;
+    if (typeof name !== "string" || !name.trim()) return null;
+    const pin = homePidigoPinCategory(name, category);
+    return {
+      type: "Feature", geometry: { type: "Point", coordinates },
+      properties: { name, icon: `fresin-poi:${pin}`, color: HOME_PIDIGO_PIN_TYPES[pin][0] }
+    };
+  }
+
   async function homePidigoMapStyle(maplibregl) {
     const archive = homePidigoArchiveUrl();
-    const [pmtiles, basemaps] = await Promise.all([
+    const [pmtiles, basemaps, changes, facilities] = await Promise.all([
       import("https://cdn.jsdelivr.net/npm/pmtiles@4.5.0/+esm"),
-      import("https://cdn.jsdelivr.net/npm/@protomaps/basemaps@5.7.2/+esm")
+      import("https://cdn.jsdelivr.net/npm/@protomaps/basemaps@5.7.2/+esm"),
+      homeLoadPidigoChanges(),
+      homeLoadPidigoFacilities()
     ]);
     if (!homePidigoProtocol) {
       homePidigoProtocol = new pmtiles.Protocol();
       maplibregl.addProtocol("pmtiles", homePidigoProtocol.tile);
     }
-    const changes = await homeLoadPidigoChanges();
     const features = Array.isArray(changes?.features)
-      ? changes.features.filter(feature => ["LineString", "Point"].includes(feature.geometry?.type)) : [];
+      ? changes.features.flatMap(feature => {
+        if (feature.geometry?.type === "LineString") return [feature];
+        if (feature.geometry?.type !== "Point") return [];
+        const point = homePidigoPoint(feature.geometry.coordinates, feature.properties?.name, feature.properties?.category);
+        return point ? [point] : [];
+      }) : [];
+    for (const facility of facilities?.features || []) {
+      if (facility.geometry?.type !== "Point" || !facility.properties) continue;
+      const { layer_big, id_big, nama, kategori } = facility.properties;
+      const change = changes?.facilityChanges?.[JSON.stringify([layer_big, id_big])];
+      if (change?.action === "hide") continue;
+      const updated = change?.action === "update" && homePidigoPoint(change.xy, change.name, change.category);
+      const point = updated || homePidigoPoint(facility.geometry.coordinates, nama, kategori);
+      if (point) features.push(point);
+    }
     const suppressed = { pois: [], places: [] };
     if (changes?.version === 1) {
       for (const [key, change] of Object.entries(changes.facilityChanges || {})) {
         const match = /^pmtiles:(pois|places):(\d+)$/.exec(key);
         if (!match || !["hide", "update"].includes(change?.action)) continue;
         if (change.action === "update") {
-          if (!Array.isArray(change.xy) || change.xy.length !== 2 || !change.xy.every(Number.isFinite)) continue;
-          features.push({ type: "Feature", geometry: { type: "Point", coordinates: change.xy }, properties: { name: change.name } });
+          const point = homePidigoPoint(change.xy, change.name, change.category);
+          if (!point) continue;
+          features.push(point);
         }
         suppressed[match[1]].push(Number(match[2]));
       }
     }
-    const layers = basemaps.layers("pidie", basemaps.namedFlavor("light"), { lang: "id" }).map(layer => {
+    const layers = homePidigoBaseLayers(basemaps).map(layer => {
       const ids = suppressed[layer["source-layer"]];
       if (!ids?.length) return layer;
       let filter = layer.filter ?? true;
@@ -689,9 +816,23 @@
         corrections: { type: "geojson", data: { type: "FeatureCollection", features } }
       },
       layers: [...layers,
-        { id: "pidigo-roads", type: "line", source: "corrections", filter: ["==", ["geometry-type"], "LineString"], paint: { "line-color": "#798eaa", "line-width": 2 } },
-        { id: "pidigo-places", type: "circle", source: "corrections", filter: ["==", ["geometry-type"], "Point"], paint: { "circle-color": "#365a7c", "circle-radius": 4, "circle-stroke-color": "#fff", "circle-stroke-width": 1 } },
-        { id: "pidigo-labels", type: "symbol", source: "corrections", filter: ["==", ["geometry-type"], "Point"], layout: { "text-field": ["get", "name"], "text-font": ["Noto Sans Regular"], "text-size": 12, "text-offset": [0, 0.8], "text-anchor": "top" }, paint: { "text-color": "#274258", "text-halo-color": "#fff", "text-halo-width": 1 } }
+        {
+          id: "pidigo-road-labels", type: "symbol", source: "corrections", minzoom: 14,
+          filter: ["==", ["geometry-type"], "LineString"],
+          layout: { "symbol-placement": "line", "symbol-spacing": 420, "text-field": ["get", "name"], "text-font": ["Noto Sans Regular"], "text-size": 12 },
+          paint: { "text-color": "#485463", "text-halo-color": "#fff", "text-halo-width": 1 }
+        },
+        {
+          id: "pidigo-labels", type: "symbol", source: "corrections", minzoom: 13,
+          filter: ["==", ["geometry-type"], "Point"],
+          layout: {
+            "icon-image": ["get", "icon"], "icon-anchor": "center", "icon-offset": [0, -8],
+            "text-field": ["get", "name"], "text-font": ["Noto Sans Regular"],
+            "text-size": 11, "text-anchor": "left", "text-offset": [1.05, -0.72],
+            "text-max-width": 14, "icon-optional": false, "text-optional": false
+          },
+          paint: { "text-color": ["get", "color"], "text-halo-color": "#fff", "text-halo-width": 1.35 }
+        }
       ]
     };
   }
@@ -1067,6 +1208,7 @@
           dragRotate: false,
           pitchWithRotate: false
         });
+        homeRegisterPidigoPins(map);
         if (!element.closest?.(".customer-home-location-step")) map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-left");
         const markerElement = document.createElement("div");
         markerElement.className = "customer-home-pin-marker";
@@ -1505,12 +1647,12 @@
           </label>
           ${homeCheckoutFieldError("AddressNote")}
         </div>
+        <div class="customer-home-location-footer">
+          ${homeCheckoutFieldError("Location")}
+          <button class="self-order-primary self-order-cart-pay customer-home-location-next" type="button" onclick="CustomerOrder.continueDeliveryLocation()" disabled aria-busy="true">${homeRouteRequest?.key === homeDeliveryRouteKey(checkout) ? "Menghitung rute…" : "Lanjut"}</button>
+          ${selfOrderSubmitError ? `<p class="self-order-submit-error" role="alert">${homeEscape(selfOrderSubmitError)}</p>` : ""}
+        </div>
       </section>
-      <div class="customer-home-location-footer">
-        ${homeCheckoutFieldError("Location")}
-        <button class="self-order-primary self-order-cart-pay customer-home-location-next" type="button" onclick="CustomerOrder.continueDeliveryLocation()" disabled aria-busy="true">${homeRouteRequest?.key === homeDeliveryRouteKey(checkout) ? "Menghitung rute…" : "Lanjut"}</button>
-        ${selfOrderSubmitError ? `<p class="self-order-submit-error" role="alert">${homeEscape(selfOrderSubmitError)}</p>` : ""}
-      </div>
       ${homeRenderSupportContact({ mapSources: true })}
     </main>`;
   }
