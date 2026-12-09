@@ -846,6 +846,7 @@
     element.dataset.ready = "";
     element.dataset.mapError = "1";
     element.innerHTML = homeRenderMapLoading("Peta belum bisa dimuat. Coba muat ulang atau gunakan Lokasi saat ini.");
+    homeRefreshLocationPinState();
   }
 
   function homeEnsureMapLibreStylesheet(asset) {
@@ -923,6 +924,14 @@
 
   function homeRefreshLocationPinState() {
     const ui = homeLocationUiState();
+    const nextButton = document.querySelector(".customer-home-location-next");
+    if (nextButton) {
+      const map = document.getElementById("customerHomeMapLibreMap");
+      const mapLoading = map?.dataset.ready !== "1" && map?.dataset.mapError !== "1";
+      const routeLoading = homeRouteRequest?.key === homeDeliveryRouteKey(homeCheckout());
+      nextButton.disabled = ui.loading || mapLoading || routeLoading;
+      nextButton.setAttribute("aria-busy", String(nextButton.disabled));
+    }
     const button = document.getElementById("customerHomeLocationButton");
     const currentButton = document.getElementById("customerHomeCurrentLocationButton");
     if (button) {
@@ -1499,7 +1508,7 @@
       </section>
       <div class="customer-home-location-footer">
         ${homeCheckoutFieldError("Location")}
-        <button class="self-order-primary self-order-cart-pay customer-home-location-next" type="button" onclick="CustomerOrder.continueDeliveryLocation()" ${homeRouteRequest?.key === homeDeliveryRouteKey(checkout) ? "disabled" : ""}>${homeRouteRequest?.key === homeDeliveryRouteKey(checkout) ? "Menghitung rute…" : "Lanjut"}</button>
+        <button class="self-order-primary self-order-cart-pay customer-home-location-next" type="button" onclick="CustomerOrder.continueDeliveryLocation()" disabled aria-busy="true">${homeRouteRequest?.key === homeDeliveryRouteKey(checkout) ? "Menghitung rute…" : "Lanjut"}</button>
         ${selfOrderSubmitError ? `<p class="self-order-submit-error" role="alert">${homeEscape(selfOrderSubmitError)}</p>` : ""}
       </div>
       ${homeRenderSupportContact({ mapSources: true })}
