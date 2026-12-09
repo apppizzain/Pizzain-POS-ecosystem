@@ -714,9 +714,8 @@
     const area = document.getElementById("customerHomePinArea");
     if (!area) return;
     const checkout = homeCheckout();
-    const marker = homeMapLibreMarker?.getLngLat();
-    const lng = homeCoordinate(checkout.longitude) ?? marker?.lng;
-    const lat = homeCoordinate(checkout.latitude) ?? marker?.lat;
+    const lng = homeCoordinate(checkout.longitude);
+    const lat = homeCoordinate(checkout.latitude);
     if (!Number.isFinite(lng) || !Number.isFinite(lat)) return;
     const key = `${lng},${lat}`;
     area.dataset.point = key;
@@ -733,7 +732,7 @@
           && !holes.some(hole => homePointInAreaRing(lng, lat, hole)));
       })?.properties;
       const name = village?.WADMKD || village?.NAMOBJ || "Titik pengantaran";
-      const detail = [village?.WADMKC && `Kecamatan ${village.WADMKC}`, village?.WADMKK && `Kabupaten ${village.WADMKK}`, village?.WADMPR && `Provinsi ${village.WADMPR}`].filter(Boolean).join(" · ");
+      const detail = [village?.WADMKC && `Kecamatan ${village.WADMKC}`, village?.WADMKK, village?.WADMPR].filter(Boolean).join(" · ");
       homePinArea = { key, name, detail: detail || `${lat.toFixed(5)}, ${lng.toFixed(5)}` };
     }
     area.querySelector("strong").textContent = homePinArea.name;
@@ -951,7 +950,9 @@
       locationStatus: options.status || "adjusted",
       locationSource: "pin"
     });
+    if (homeMapLibreMarker) homeMapLibreMarker.getElement().hidden = false;
     homeRefreshLocationPinState();
+    homeEnsureDeliveryRoute();
     render();
   }
 
@@ -974,12 +975,13 @@
         location: `https://www.google.com/maps?q=${latitude},${longitude}`,
         locationAccuracy: Number(position.coords.accuracy || 0),
         locationPinnedAt: new Date().toISOString(),
-        locationStatus: homeMapLibreMarker ? "adjusted" : "ready",
+        locationStatus: document.getElementById("customerHomeMapLibreMap")?.dataset.mapError === "1" ? "ready" : "adjusted",
         locationSource: "gps"
       });
       selfOrderSubmitError = "";
       if (homeMapLibreMap && homeMapLibreMarker) {
         homeMapLibreMarker.setLngLat([longitude, latitude]);
+        homeMapLibreMarker.getElement().hidden = false;
         homeMapLibreMap.jumpTo({ center: [longitude, latitude], zoom: homeLocationMapZoom() });
       }
       render();
@@ -999,13 +1001,13 @@
   }
 
   function homeMaybeAutoPinCurrentLocation() {
-    if (homeAutoLocationRequested || !homeIsMode() || selfOrderStep() !== "payment" || homeCheckout().deliveryStage !== "details") return;
+    if (homeAutoLocationRequested || !homeIsMode() || selfOrderStep() !== "payment" || homeCheckout().deliveryStage === "details") return;
     const checkout = homeCheckout();
     if ((checkout.method || "PICKUP_PREORDER") !== "DELIVERY") return;
     if (homeHasPinnedLocation(checkout)) return;
     if (["loading", "error"].includes(String(checkout.locationStatus || ""))) return;
     homeAutoLocationRequested = true;
-    homePinCurrentLocation({ silentError: true });
+    homePinCurrentLocation();
   }
 
   function homeInitMapLibreLocationMap() {
@@ -1013,6 +1015,10 @@
     if (!element || ["1", "loading"].includes(element.dataset.ready) || element.dataset.mapError === "1") return;
     const checkout = homeCheckout();
     const outlet = homeDeliveryConfig();
+    if (checkout.locationStatus === "loading" && !homeHasPinnedLocation(checkout)) {
+      element.innerHTML = homeRenderMapLoading("Meminta lokasi perangkat…");
+      return;
+    }
     const latitude = homeCoordinate(checkout.latitude) ?? outlet.storeLatitude;
     const longitude = homeCoordinate(checkout.longitude) ?? outlet.storeLongitude;
     if (latitude === null || longitude === null) {
@@ -1115,7 +1121,7 @@
           map.off("idle", showReadyMap);
           element.dataset.ready = "1";
           element.dataset.mapError = "";
-          markerElement.hidden = false;
+          markerElement.hidden = !homeHasPinnedLocation(homeCheckout());
           element.querySelector(".customer-home-map-loading")?.remove();
           homeRefreshLocationPinState();
           homeBindPidigoSearch(element.parentElement.querySelector(".customer-home-place-search"), map, marker);
@@ -2274,7 +2280,7 @@
             <path d="m66 67 4 4 8-9" stroke="#5b8044" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
           </svg></span>
           <div class="customer-home-driver-identity">
-            <small class="customer-home-driver-found">Driver pesananmu</small>
+            <small class="customer-home-driver-found">Driver yang mengantar pesananmu</small>
             <strong>${homeEscape(driverName)}</strong>
             ${metadata ? `<small class="customer-home-driver-meta">${homeEscape(metadata)}</small>` : ""}
           </div>

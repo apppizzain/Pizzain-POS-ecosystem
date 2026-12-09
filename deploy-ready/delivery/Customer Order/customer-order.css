@@ -2167,5 +2167,5 @@ html:has(.customer-home-location-step), body:has(.customer-home-location-step) {
 .customer-home-driver-chat { display:inline-flex; align-items:center; justify-content:center; gap:5px; min-height:40px; padding:0 8px; border:1px solid #ebc5cb; border-radius:999px; background:#fff; color:#98172d; font-size:12px; font-weight:700; text-decoration:none; }
 .customer-home-driver-chat svg { width:14px; height:14px; }
 
-.customer-home-driver-identity .customer-home-driver-found { padding-inline:0; }
+.customer-home-driver-identity .customer-home-driver-found { padding:4px 8px; line-height:1.25; }
 .fresin-order-success-actions.has-receipt-action { grid-template-columns:repeat(3,minmax(0,1fr)); }
